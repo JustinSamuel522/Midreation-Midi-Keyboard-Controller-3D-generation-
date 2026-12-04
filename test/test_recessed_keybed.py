@@ -44,7 +44,7 @@ class RecessedKeybedTests(unittest.TestCase):
         # There must also be a substantial bridge projecting INTO the keybed.
         lip = [v[1] for v in vertices if abs(v[0] - cx) < 5 and rear + 2 <= v[2] <= rear + 17]
         self.assertTrue(lip and max(lip) >= 44.5)
-        self.assertEqual(model["depth"], 265)
+        self.assertEqual(model["depth"], 280)  # semi-weighted profile
 
     def test_88_key_and_wheel_clearance(self):
         model, vertices = build("CONTROLLERTYPE controller=keyboard-synth\n"

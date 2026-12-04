@@ -41,12 +41,12 @@ class FlushWheelPodTests(unittest.TestCase):
                               if p['type'] == 'white_key')
                 keyfront = max(p['z']+p['d'] for p in model['parts']
                                if p['type'] == 'white_key')
-                # The left-side surface must reach the controls' 45-mm plane
-                # well IN FRONT of the rear deck (where the old void appeared).
+                # Compare to the current 58-mm deck, not the obsolete 45-mm level.
+                deck = model['keybed']['controlDeckHeight']
                 left_deck = [y for x, y, z in vertices
                              if 1.0 < x < keyleft-1.0
                              and keyback+18.0 < z < keyfront+9.0
-                             and 44.5 <= y <= 45.5]
+                             and abs(y-deck) <= 0.6]
                 self.assertTrue(left_deck, 'Left wheel-side housing remains lowered')
                 self.assertEqual(len([p for p in model['parts']
                                       if p['type'] == 'wheel']), 2 if wheels else 0)
@@ -63,9 +63,10 @@ class FlushWheelPodTests(unittest.TestCase):
             cz = wheel['z'] + wheel['d']*.5
             wheel_verts = [y for x,y,z in vertices
                            if abs(x-cx) < 4 and abs(z-cz) < wheel['d']*.3]
-            self.assertTrue(any(28.0 < y < 31.0 for y in wheel_verts),
-                            'No deep wheel-well floor in the geometry')
-            self.assertTrue(any(46 < y < 55 for y in wheel_verts),
+            deck = model['keybed']['controlDeckHeight']
+            self.assertTrue(any(abs(y - (deck - 15.5)) < 1.5 for y in wheel_verts),
+                            'No recessed wheel-well floor in the geometry')
+            self.assertTrue(any(deck + 1.0 < y < deck + 15.0 for y in wheel_verts),
                             'Wheel does not protrude through the upper deck')
 
     def test_standalone_board_not_changed(self):

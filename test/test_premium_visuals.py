@@ -29,13 +29,13 @@ def get(model,t):
 
 
 class PremiumVisualTests(unittest.TestCase):
-    def test_auto_keyboard_is_265_deep_without_extra_controls(self):
+    def test_auto_keyboard_uses_semi_weighted_profile_depth_without_extra_controls(self):
         m,_=render('CONTROLLERTYPE controller=keyboard-synth\nKEYBED keys=61 type=semi-weighted\n')
-        self.assertAlmostEqual(m['depth'],265.,places=1)
+        self.assertAlmostEqual(m['depth'],280.,places=1)  # semi-weighted profile
         whites=get(m,'white_key')
         self.assertEqual(len(whites),36)
         self.assertTrue(all(22.0<=p['w']<=24.0 for p in whites))
-        self.assertTrue(all(135<=p['d']<=150 for p in whites))
+        self.assertTrue(all(abs(p['d']-m['keybed']['physicalWhiteKeyLength']) < .01 for p in whites))
         self.assertGreater(min(p['z'] for p in whites),80)
         self.assertLess(max(p['z']+p['d'] for p in whites),m['depth'])
 

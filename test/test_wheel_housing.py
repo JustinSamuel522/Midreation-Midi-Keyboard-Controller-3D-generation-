@@ -34,17 +34,17 @@ class WheelHousingTests(unittest.TestCase):
             "WHEELS pitch=1 mod=1\n")
         wheels = [p for p in model["parts"] if p["type"] == "wheel"]
         self.assertEqual(len(wheels), 2)
-        self.assertEqual(model["depth"], 265)
+        self.assertEqual(model["depth"], 330)  # weighted profile
         for wheel in wheels:
             in_region = [y for x, y, z in vertices
                          if wheel["x"]+4 < x < wheel["x"]+wheel["w"]-4
                          and wheel["z"]+3 < z < wheel["z"]+wheel["d"]-3]
             self.assertTrue(in_region)
-            # A wheel now emerges through the full-height 45-mm deck.
-            # The lower arc sits in the deep 29-mm well, not on a shelf.
-            self.assertGreater(max(in_region), 46.0)
-            self.assertLess(max(in_region), 55.0)
-            self.assertTrue(any(height < 38.0 for height in in_region))
+            # The well follows the actual keyboard control deck (58 mm).
+            deck = model['keybed']['controlDeckHeight']
+            self.assertGreater(max(in_region), deck + 1.0)
+            self.assertLess(max(in_region), deck + 15.0)
+            self.assertTrue(any(height < deck - 14.0 for height in in_region))
 
     def test_join_fills_side_gap(self):
         model, vertices = generate(

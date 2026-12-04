@@ -1,0 +1,9 @@
+# Phase 1A: 88-key stage piano with the weighted keybed profile.
+CONTROLLERTYPE controller=keyboard-synth
+STYLE color=bright-red material=aluminum panels=rounded
+KEYBED keys=88 type=weighted
+KNOBS count=8 zone=left
+FADERS count=8 zone=left
+DISPLAY size=small zone=center
+BUTTONS regular=6 zone=right
+WHEELS pitch=1 mod=1

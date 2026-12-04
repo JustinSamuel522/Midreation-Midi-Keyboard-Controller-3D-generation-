@@ -19,12 +19,29 @@ constexpr double PI = 3.14159265358979323846;
 // Consistent physical surface height for the chassis, controls and keybed.
 constexpr double DECK_HEIGHT = 30.0;
 // Keyboard controls and keys intentionally have different mounting planes.
-constexpr double CONTROL_DECK_HEIGHT = 45.0;
-constexpr double KEYBED_DECK_HEIGHT = 24.0;
-// A compact keyboard begins near 265 mm deep. Additional control banks may
-// require the enclosure to grow in the normal collision-free layout solver.
-double keyboardKeyDepth(double enclosureDepth){
-  return min(148.0, max(105.0, enclosureDepth*.55));
+constexpr double CONTROL_DECK_HEIGHT = 58.0;
+constexpr double KEYBED_DECK_HEIGHT = 20.0;
+// MIDREATION_UNIVERSAL_KEYBED_V1
+// Physical design defaults in mm. Lengths called exposed exclude the rear cover.
+constexpr double WHITE_KEY_WIDTH=22.0;
+constexpr double WHITE_KEY_GAP=.65;
+constexpr double WHITE_KEY_PITCH=WHITE_KEY_WIDTH+WHITE_KEY_GAP;
+constexpr double WHITE_KEY_HEIGHT=21.0;
+constexpr double WHITE_KEY_LENGTH=150.0;
+constexpr double BLACK_KEY_WIDTH=11.5;
+constexpr double BLACK_KEY_LENGTH=88.0;
+constexpr double BLACK_KEY_RISE=11.5;
+constexpr double BLACK_KEY_HEIGHT=WHITE_KEY_HEIGHT+BLACK_KEY_RISE;
+constexpr double BLACK_NOTCH_CLEARANCE=.35;
+constexpr double KEYBED_REAR_COVER_THICKNESS=4.2;
+struct KeybedProfile {
+  double exposedLength, minimumDepth, whiteHeight, blackHeight;
+};
+KeybedProfile keyboardProfile(const string& action){
+  double bodyDepth=280.;
+  if(action=="synth"||action=="synth-action"||action=="unweighted"||action=="waterfall")bodyDepth=265.;
+  else if(action=="weighted"||action=="hammer"||action=="hammer-action")bodyDepth=330.;
+  return {WHITE_KEY_LENGTH,bodyDepth,WHITE_KEY_HEIGHT,BLACK_KEY_HEIGHT};
 }
 // 88-key pianos start at A; common compact keybeds start at C. The 76-key
 // profile starts on E, matching a common extended-keyboard layout.
@@ -40,18 +57,38 @@ int keyboardWhiteCount(int count){
 namespace fs = std::filesystem;
 
 struct Vec3 {double x=0,y=0,z=0;};
-struct Part {string type,group,color; double x=0,z=0,w=0,d=0,h=0;};
+struct Part {string type,group,color; double x=0,z=0,w=0,d=0,h=0; double notchLeft=0,notchRight=0,notchDepth=0;};
 struct Rect {double x,z,w,d;};
 struct Group {string type,zone,color; int count=0,cols=0; double w=0,d=0,h=0,space=8; string layout="auto";};
 struct Spec {
   string kind="board",color="navy",material="aluminum",panels="rounded",keyAction="synth",keyColor="ivory";
   double width=0,depth=0,tilt=0,caseRadius=12.5,keybedOverhang=15.5; bool fixedWidth=false,fixedDepth=false;
+  double exposedKeyLength=0.; // zero means the selected profile default
   int keys=0; bool keySpecified=false;
+  string finish="satin";
+  string rearIO="standard";
+  string brand="MIDREATION";
+  string brandPosition="auto";
+  bool printLabels=true;
   vector<Group> groups;
   int pitch=0,mod=0;
   vector<string> advisories;
 };
 
+// Shared mounting plane for the white keys and their supporting tray.
+bool isUnweightedKeybed(const string& action){
+  return action=="synth"||action=="synth-action"||action=="unweighted"||action=="waterfall";
+}
+double keyboardTrayHeight(const string& /*action*/){
+  return KEYBED_DECK_HEIGHT; // all action profiles share a mounting plane
+}
+double exposedWhiteKeyLength(const Spec& s){
+  return s.exposedKeyLength>0?s.exposedKeyLength:keyboardProfile(s.keyAction).exposedLength;
+}
+double keyboardKeyDepth(const Spec& s){
+  // The rear cover is not playable surface: reserve its full overlap.
+  return exposedWhiteKeyLength(s)+s.keybedOverhang;
+}
 string lower(string s){transform(s.begin(),s.end(),s.begin(),[](unsigned char c){return (char)tolower(c);});return s;}
 string trim(string s){auto a=s.find_first_not_of(" \t\r\n"), b=s.find_last_not_of(" \t\r\n");return a==string::npos?"":s.substr(a,b-a+1);}
 string get(const map<string,string>&a,const string&k,string d=""){auto i=a.find(k);return i==a.end()?d:i->second;}
@@ -80,7 +117,12 @@ Spec parse(const string&path){
         s.color=get(a,"color",s.color);
       } else if(cmd=="style"){
         s.color=get(a,"color",get(a,"body_color",s.color));s.material=get(a,"material",s.material);
-        s.panels=get(a,"panels",get(a,"corners",s.panels));s.tilt=getDouble(a,"tilt",s.tilt);
+        s.panels=get(a,"panels",get(a,"corners",s.panels));s.finish=get(a,"finish",s.finish);s.rearIO=get(a,"rear_io",s.rearIO);
+        s.brand=get(a,"brand",s.brand);
+        s.brandPosition=get(a,"brand_position",s.brandPosition);
+        const string labels=get(a,"labels",s.printLabels?"on":"off");
+        if(labels!="on"&&labels!="off")throw runtime_error("labels must be on or off");
+        s.printLabels=labels=="on";s.tilt=getDouble(a,"tilt",s.tilt);
         s.caseRadius=getDouble(a,"corner_radius",s.caseRadius);
         s.keybedOverhang=getDouble(a,"keybed_overhang",s.keybedOverhang);
       } else if(cmd=="keybed"){
@@ -90,6 +132,11 @@ Spec parse(const string&path){
         static const set<string> actions={"synth","synth-action","unweighted","waterfall",
           "semi-weighted","semiweighted","weighted","hammer","hammer-action"};
         if(!actions.count(s.keyAction))throw runtime_error("Unsupported keybed type. Use unweighted, semi-weighted, weighted, or hammer");
+        if(a.count("exposed_length")){
+          s.exposedKeyLength=getDouble(a,"exposed_length");
+          if(!isfinite(s.exposedKeyLength)||s.exposedKeyLength<110.||s.exposedKeyLength>190.)
+            throw runtime_error("KEYBED exposed_length must be 110..190 mm");
+        }
         s.keyColor=get(a,"color",s.keyColor);
       } else if(cmd=="wheels"){
         s.pitch=getInt(a,"pitch",s.pitch);s.mod=getInt(a,"mod",s.mod);positive(s.pitch,"Pitch wheels");positive(s.mod,"Mod wheels");
@@ -138,6 +185,22 @@ Spec parse(const string&path){
     if(!s.keySpecified){s.keys=49;s.advisories.push_back("No keybed size specified; inferred a 49-key keybed. Override with KEYBED keys=... .");}
   }
   if(s.kind.find("foot")!=string::npos && s.keys>0)throw runtime_error("Foot controllers cannot include a piano keybed in this prototype");
+  if(s.brandPosition!="auto"&&s.brandPosition!="front-left"&&s.brandPosition!="front-center"&&s.brandPosition!="front-right"&&s.brandPosition!="rear-left"&&s.brandPosition!="rear-center"&&s.brandPosition!="rear-right")
+    throw runtime_error("brand_position must be auto, front-left, front-center, front-right, rear-left, rear-center or rear-right");
+  if(s.brand.empty()||s.brand.size()>24)throw runtime_error("brand must contain 1..24 characters");
+  for(char& ch:s.brand){
+    if(ch>='a'&&ch<='z')ch=char(ch-'a'+'A');
+    if(ch=='_')ch=' ';
+    if(!((ch>='A'&&ch<='Z')||(ch>='0'&&ch<='9')||ch=='-'||ch==' '))
+      throw runtime_error("brand supports letters, digits, hyphens and underscores");
+  }
+  if(s.rearIO!="standard"&&s.rearIO!="none")throw runtime_error("rear_io must be standard or none");
+  if(s.material=="abs")s.material="plastic";
+  if(s.material!="aluminum"&&s.material!="steel"&&s.material!="plastic")
+    throw runtime_error("Material must be aluminum, steel, or plastic");
+  if(s.finish!="matte"&&s.finish!="satin"&&s.finish!="gloss"&&s.finish!="brushed")
+    throw runtime_error("Finish must be matte, satin, gloss, or brushed");
+  if(s.material=="plastic"&&s.finish=="brushed")throw runtime_error("Brushed finish requires a metal body");
   if(s.keys<0||s.keys>88)throw runtime_error("Key count must be 0..88");
   if(s.tilt<-20||s.tilt>25)throw runtime_error("Tilt must be from -20 to 25 degrees");
   if(s.caseRadius<2||s.caseRadius>25)throw runtime_error("corner_radius must be 2..25 mm");
@@ -145,9 +208,19 @@ Spec parse(const string&path){
   if(s.fixedWidth && (s.width<180||s.width>4000))throw runtime_error("Width must be 180..4000 mm");
   if(s.fixedDepth && (s.depth<130||s.depth>1800))throw runtime_error("Depth must be 130..1800 mm");
   if(!s.fixedWidth)s.width=(s.keys?
-      max(340.,keyboardWhiteCount(s.keys)*23.5+((s.pitch+s.mod)?80.:24.)+20.):
+      max(340.,keyboardWhiteCount(s.keys)*WHITE_KEY_PITCH-WHITE_KEY_GAP+((s.pitch+s.mod)?80.:24.)+20.):
       (s.kind.find("foot")!=string::npos?360.:420.));
-  if(!s.fixedDepth)s.depth=(s.keys?265.:(s.kind.find("foot")!=string::npos?200.:260.));
+  if(s.keys){
+    const double minWidth=keyboardWhiteCount(s.keys)*WHITE_KEY_PITCH-WHITE_KEY_GAP+((s.pitch+s.mod)?80.:24.)+20.;
+    if(s.fixedWidth && s.width+1e-6<minWidth)
+      throw runtime_error("Body width too small for full-size keybed; increase width to at least "+to_string((int)ceil(minWidth))+" mm");
+    // Fixed depth remains a real constraint; never silently shorten the keys.
+    const double minFit=keyboardKeyDepth(s)+44.;
+    if(s.fixedDepth && s.depth<minFit)
+      throw runtime_error("Body depth too small for selected keybed; increase depth to at least "+to_string((int)ceil(minFit))+" mm or reduce KEYBED exposed_length");
+    if(!s.fixedDepth)
+      s.depth=max(keyboardProfile(s.keyAction).minimumDepth,minFit+35.);
+  }else if(!s.fixedDepth)s.depth=(s.kind.find("foot")!=string::npos?200.:260.);
   return s;
 }
 
@@ -160,33 +233,44 @@ struct Layout {
   void add(string type,string group,string color,double x,double z,double w,double d,double h){parts.push_back({type,group,color,x,z,w,d,h});}
   static bool isBlack(int semitone){int p=(semitone%12+12)%12;return p==1||p==3||p==6||p==8||p==10;}
   void addKeys(){
-    double x=0,z=0,w=0,d=0;
+    double x=0,z=0,d=0;
     if(spec.keys){
       const int n=spec.keys;
-      double side=(spec.pitch+spec.mod)?80:24;
-      x=side;
-       d=keyboardKeyDepth(spec.depth); // target ~146 mm playable white-key length
-       z=spec.depth-d-12.;        // keys finish close to the front lip
-       w=spec.width-side-20.;
-      if(d<65)throw runtime_error("Not enough depth for keybed");
-      int whites=keyboardWhiteCount(n);
-      double keyW=w/whites;
-      if(keyW<10.5)throw runtime_error("Keybed cannot fit "+to_string(n)+" keys. Increase width.");
-      used.push_back({x-3,z-3,w+6,d+6});
+      const double side=(spec.pitch+spec.mod)?80.:24.;
+      const int whites=keyboardWhiteCount(n);
+      const double span=whites*WHITE_KEY_PITCH-WHITE_KEY_GAP;
+      const double spare=spec.width-side-20.-span;
+      if(spare < -.001)throw runtime_error("Body width too small for full-size keybed; increase width");
+      x=side+max(0.,spare)*.5;
+      d=keyboardKeyDepth(spec);
+      z=spec.depth-d-12.;
+      const double blackDepth=spec.keybedOverhang+BLACK_KEY_LENGTH;
+      const double trim=(BLACK_KEY_WIDTH-WHITE_KEY_GAP)*.5+BLACK_NOTCH_CLEARANCE;
+      const int start=keyboardStartSemitone(n);
+      // Reserve a little extra room for a possible terminal black note.
+      used.push_back({x-3,z-3,span+12.,d+6.});
       int wi=0;
       for(int i=0;i<n;i++){
-        if(!blackKeySemitone(i+keyboardStartSemitone(n))){add("white_key","keybed",spec.keyColor,x+wi*keyW,z,keyW-.65,d,5);wi++;}
-        else add("black_key","keybed","black",x+wi*keyW-keyW*.33,z,keyW*.66,d*.64,11);
+        if(!blackKeySemitone(i+start)){
+          add("white_key","keybed",spec.keyColor,x+wi*WHITE_KEY_PITCH,z,
+              WHITE_KEY_WIDTH,d,WHITE_KEY_HEIGHT);
+          Part& key=parts.back();
+          key.notchLeft=(i>0&&blackKeySemitone(i-1+start))?trim:0.;
+          key.notchRight=(i+1<n&&blackKeySemitone(i+1+start))?trim:0.;
+          key.notchDepth=blackDepth+.65;
+          ++wi;
+        }else{
+          add("black_key","keybed","black",x+wi*WHITE_KEY_PITCH-WHITE_KEY_GAP*.5-BLACK_KEY_WIDTH*.5,
+              z,BLACK_KEY_WIDTH,blackDepth,BLACK_KEY_HEIGHT);
+        }
       }
     }
     int wheelCount=spec.pitch+spec.mod;
     if(wheelCount){
-      // Keyboard wheels live beside the keys. Desktop wheels use an independent
-      // bank near the lower left, so they're not silently omitted.
       double wz=spec.keys?z+min(15.,d*.08):spec.depth-52;
       double wh=spec.keys?min(29.,(d-30.)/max(1,wheelCount)):31.;
       for(int i=0;i<wheelCount;i++){
-        double xx=spec.keys?19:19+i*43;
+        double xx=spec.keys?x-61.:19+i*43;
         double zz=spec.keys?wz+i*(wh+10):wz;
         if(zz+wh>spec.depth-10||xx+35>spec.width-10)throw runtime_error("Wheel area too small");
         used.push_back({xx,zz,35,wh});
@@ -195,7 +279,7 @@ struct Layout {
     }
   }
   double topLimit() const {
-    return spec.keys?spec.depth-keyboardKeyDepth(spec.depth)-20.:spec.depth-margin;
+    return spec.keys?spec.depth-keyboardKeyDepth(spec)-20.:spec.depth-margin;
   }
   pair<double,double> preferred(string zone,double gw,double gd) const {
     string z=lower(zone);
@@ -503,16 +587,45 @@ Vec3 color(string c){
   return {.31,.40,.55};
 }
 string css(string c){Vec3 v=color(c);ostringstream f;f<<"#"<<hex<<setfill('0');for(double a:{v.x,v.y,v.z})f<<setw(2)<<int(max(0.,min(255.,round(a*255.))));return f.str();}
-struct Vertex {Vec3 p,n,c; double metal=0.08, roughness=0.42;};
+// MIDREATION_ADVANCED_MATERIALS_V1
+// Per-vertex surface kind is independent of RGB and optical properties.
+// 0 smooth, 1 walnut, 2 oak, 3 maple, 4 brushed metal, 5 molded plastic.
+struct SurfaceStyle {double metal,rough,kind;};
+string panelStyle(const string& p){
+  if(p=="wood")return "walnut"; // legacy grammar remains supported
+  if(p=="walnut"||p=="oak"||p=="maple"||p=="black-metal"||p=="silver-metal")return p;
+  return "matching"; // rounded/square legacy corner modes
+}
+SurfaceStyle chassisStyle(const Spec& s){
+  const bool plastic=s.material=="plastic"||s.material=="abs";
+  const bool bare=s.finish=="brushed";
+  double metal=plastic?0.0:(bare?(s.material=="steel"?.94:.87):.46);
+  double rough=s.finish=="matte"?.67:s.finish=="gloss"?.16:bare?.30:.38;
+  return {metal,rough,plastic?5.0:bare?4.0:0.0};
+}
+SurfaceStyle endPanelStyle(const string& p){
+  if(p=="walnut")return {0.,.46,1.};
+  if(p=="oak")return {0.,.52,2.};
+  if(p=="maple")return {0.,.44,3.};
+  return {p=="silver-metal"?.86:.42,.34,4.};
+}
+string endPanelColor(const string& p){
+  if(p=="walnut")return "#795036";
+  if(p=="oak")return "#bd9460";
+  if(p=="maple")return "#dfc29a";
+  if(p=="silver-metal")return "#b7bec8";
+  return "#292d33";
+}
+struct Vertex {Vec3 p,n,c; double metal=0.08, roughness=0.42, surface=0.;};
 struct Mesh {
   vector<Vertex> vertices;int faceCount=0;double angle=0;
-  double currentMetal=.12,currentRoughness=.36;
+  double currentMetal=.12,currentRoughness=.36,currentSurface=0.;
   static Vec3 shade(Vec3 c,double f){return {min(1.,max(0.,c.x*f)),min(1.,max(0.,c.y*f)),min(1.,max(0.,c.z*f))};}
   void tri(Vec3 a,Vec3 b,Vec3 c,Vec3 rgb){
     Vec3 u{b.x-a.x,b.y-a.y,b.z-a.z},v{c.x-a.x,c.y-a.y,c.z-a.z};
     Vec3 n{u.y*v.z-u.z*v.y,u.z*v.x-u.x*v.z,u.x*v.y-u.y*v.x};
     double l=sqrt(n.x*n.x+n.y*n.y+n.z*n.z);if(l>1e-9){n.x/=l;n.y/=l;n.z/=l;}
-    for(auto p:{a,b,c})vertices.push_back({p,n,rgb,currentMetal,currentRoughness});
+    for(auto p:{a,b,c})vertices.push_back({p,n,rgb,currentMetal,currentRoughness,currentSurface});
     faceCount++;
   }
   void quad(Vec3 a,Vec3 b,Vec3 c,Vec3 d,Vec3 rgb){tri(a,b,c,rgb);tri(a,c,d,rgb);}
@@ -602,40 +715,93 @@ struct Mesh {
       tri(b,pt(b,r1,q),pt(b,r1,p),shade(c,1.05));
     }
   }
+  // One notched white-key volume with a continuous top and beveled shoulders.
+  // The two rear side cutouts leave actual space for neighboring black keys.
+  void notchedKeyPrism(double x,double y,double z,double w,double h,double d,
+                       double left,double right,double notch,double bevel,Vec3 c){
+    if(w<=0||h<=0||d<=0)return;
+    if(left<=0&&right<=0){roundedPrism(x,y,z,w,h,d,1.35,bevel,c);return;}
+    if(notch>=d-2.0){roundedPrism(x+left,y,z,w-left-right,h,d,.8,bevel,c);return;}
+    bevel=min({bevel,h*.35,(w-left-right)*.20,(d-notch)*.2});
+    auto ringPoints=[&](double yy,double b){
+      vector<Vec3> q;
+      q.push_back({x+left+b,yy,z+b});
+      q.push_back({x+w-right-b,yy,z+b});
+      if(right>0){q.push_back({x+w-right-b,yy,z+notch+b});q.push_back({x+w-b,yy,z+notch+b});}
+      q.push_back({x+w-b,yy,z+d-b});
+      q.push_back({x+b,yy,z+d-b});
+      if(left>0){q.push_back({x+b,yy,z+notch+b});q.push_back({x+left+b,yy,z+notch+b});}
+      return q;
+    };
+    const auto base=ringPoints(y,0.),shoulder=ringPoints(y+h-bevel,0.),top=ringPoints(y+h,bevel);
+    for(size_t i=0;i<base.size();++i){
+      size_t j=(i+1)%base.size();
+      quad(base[i],shoulder[i],shoulder[j],base[j],shade(c,.83));
+      quad(shoulder[i],top[i],top[j],shoulder[j],shade(c,.96));
+    }
+    // Two non-overlapping rectangles cap the concave outline; no fan crosses a notch.
+    auto cap=[&](double yy,double b,bool upper){
+      const double split=z+notch+b;
+      auto rect=[&](double a,double r,double back,double front){
+        Vec3 A{a,yy,back},B{r,yy,back},C{r,yy,front},D{a,yy,front};
+        if(upper)quad(A,D,C,B,c);else quad(A,B,C,D,shade(c,.72));
+      };
+      rect(x+left+b,x+w-right-b,z+b,split);
+      rect(x+b,x+w-b,split,z+d-b);
+    };
+    cap(y,0.,false);cap(y+h,bevel,true);
+  }
   void keyWhite(const Part&p,const string&profile){
-    double x=p.x,z=p.z,w=p.w,d=p.d,deck=KEYBED_DECK_HEIGHT;
+    const double x=p.x,z=p.z,w=p.w,d=p.d,deck=keyboardTrayHeight(profile);
     Vec3 ivory=shade(color(p.color),1.035);
+    auto segment=[&](double y,double h,double inset,double reveal,double bevel,Vec3 c){
+      const double backInset=inset>0?.35:0.;
+      notchedKeyPrism(x+inset,y,z+backInset,w-2*inset,h,d-backInset-reveal,
+        max(0.,p.notchLeft-inset),max(0.,p.notchRight-inset),p.notchDepth-backInset,bevel,c);
+    };
     if(profile=="waterfall"){
-      // Synth-action / unweighted 'waterfall' keys: smooth continuous rounded nose.
-      // Deliberately NO protruding lower piano-key apron/lip.
-      roundedPrism(x,deck,z,w,5.1,d,1.7,1.1,ivory);
-      roundedPrism(x+.30,deck+4.2,z+.8,w-.60,1.25,d-1.65,1.1,.37,shade(ivory,1.07));
-      roundedPrism(x+.40,deck+5.48,z+2.2,w-.80,.10,1.2,.23,.04,shade(ivory,.83));
+      // Preserve the approved 20 mm molded undercut from Phase 1B V6.
+      segment(deck,12.50,.70,20.0,.46,shade(ivory,.85));
+      segment(deck+12.15,p.h-12.15,0.,0.,.92,ivory);
+    }else if(profile=="semi-weighted"){
+      // A modest lower-front step distinguishes this from the solid hammer cap.
+      segment(deck,14.30,.22,2.8,.65,shade(ivory,.94));
+      segment(deck+14.0,p.h-14.0,0.,0.,.85,ivory);
     }else{
-      const bool weighted=(profile=="weighted");
-      double baseH=weighted?7.4:6.2;
-      double lip=weighted?3.0:1.6;
-      // Key shank, distinct upper top cover, and the short overhanging
-      // 'diving-board' front apron visible on piano-shaped keys.
-      roundedPrism(x,deck,z,w,baseH,d-1.8,1.15,.63,shade(ivory,.96));
-      roundedPrism(x+.16,deck+baseH-1.3,z+.5,w-.32,1.6,d-1.55,1.10,.65,ivory);
-      // Protruding front (towards positive z), with a downward vertical lip.
-      roundedPrism(x+.10,deck+baseH-(weighted?3.9:2.6),z+d-7.5,
-                   w-.20,weighted?4.3:2.9,7.5+lip,1.10,.75,shade(ivory,1.02));
-      // Visible underside step on weighted piano-style caps.
-      if(weighted)roundedPrism(x+.25,deck+1.85,z+d-3.2,w-.5,2.45,4.0,1.05,.55,shade(ivory,.91));
+      segment(deck,p.h,0.,0.,1.0,ivory);
     }
   }
   void keyBlack(const Part&p,const string&profile){
-    double x=p.x,z=p.z,w=p.w,d=p.d,deck=KEYBED_DECK_HEIGHT;
-    double thick=profile=="waterfall"?7.0:8.6;
+    const double x=p.x,z=p.z,w=p.w,d=p.d,deck=keyboardTrayHeight(profile);
+    const double whiteTop=deck+WHITE_KEY_HEIGHT;
+    const double top=deck+p.h;
     Vec3 base=shade(color("black"),1.34);
-    // Black-key heels are wider than the gently sloping playing surface.
-    roundedPrism(x,deck+4.6,z,w,thick,d,1.8,.8,base);
-    roundedPrism(x+.8,deck+4.6+thick-.5,z+1,w-1.6,1.1,d-5,1.1,.45,shade(base,1.24));
-    // Sloped bevel at the playing tip for a molded keycap instead of a box.
-    roundedPrism(x+1.0,deck+4.6+thick-1.9,z+d-8,w-2,1.6,6.4,1.3,.65,shade(base,1.1));
-    roundedPrism(x+1.4,deck+4.6+thick+.55,z+3,w-2.8,.12,d-13,1.0,.04,shade(base,1.14));
+    // A narrow shank fits inside the actual white-key notches, rather than
+    // resting on or intersecting their playing surfaces.
+    roundedPrism(x+.65,deck,z+.25,w-1.30,WHITE_KEY_HEIGHT+.12,d-.5,1.1,.45,shade(base,.83));
+    // Molded black cap, tapered across its width and sloped at the front.
+    // Each section is a six-sided cross section in x/y; positive z faces the player.
+    auto crossSection=[&](double zz,double peak,double inset){
+      const double a=x+inset,b=x+w-inset,lo=whiteTop-.12;
+      const double bevel=.7;
+      return array<Vec3,6>{{{a,lo,zz},{b,lo,zz},{b-.5,peak-bevel,zz},
+                            {b-1.0,peak,zz},{a+1.0,peak,zz},{a+.5,peak-bevel,zz}}};
+    };
+    auto rear=crossSection(z,top,0.);
+    auto shoulder=crossSection(z+d-8.,top,.24);
+    auto nose=crossSection(z+d,whiteTop+4.6,.55);
+    auto join=[&](const array<Vec3,6>&a,const array<Vec3,6>&b){
+      for(size_t i=0;i<a.size();++i){size_t j=(i+1)%a.size();
+        double f=(i==3)?1.10:(i==0?.70:.91);
+        // Section traverses bottom left -> bottom right -> top -> left.
+        quad(a[i],a[j],b[j],b[i],shade(base,f));
+      }
+    };
+    join(rear,shoulder);join(shoulder,nose);
+    for(size_t i=1;i+1<rear.size();++i){
+      tri(rear[0],rear[i+1],rear[i],shade(base,.87));
+      tri(nose[0],nose[i],nose[i+1],shade(base,.94));
+    }
   }
   // Vertically mounted wheel: unlike an upright knob, the curved tread rotates
   // in the Y-Z plane. Upper half visibly emerges from its recessed well.
@@ -660,13 +826,363 @@ struct Mesh {
   // Enclosure heights are tied to the mounting planes, so controls do not float.
   // Keyboard instruments use a raised *rear* control housing and a physically
   // distinct keybed tray. Both are constructed as meshes; this is not a shader trick.
+  // Independent mirrored cheek plates; neither depends on wheel count.
+  void renderEndPanels(const Layout& l,const Part& p,double deck){
+    const string style=panelStyle(l.spec.panels);
+    if(style=="matching")return;
+    const double x=p.x,z=p.z,w=p.w,d=p.d;
+    const auto surface=endPanelStyle(style);
+    const double oldM=currentMetal,oldR=currentRoughness,oldS=currentSurface;
+    currentMetal=surface.metal;currentRoughness=surface.rough;currentSurface=surface.kind;
+    const Vec3 tint=color(endPanelColor(style));
+    const double panelWidth=5.0;
+    // Both plates stay inside the body footprint and outside the wheel wells.
+    // Straight longitudinal sides with rounded front/rear corners.
+    for(double px:{x,x+w-panelWidth}){
+      roundedPrism(px,1.0,z+3.5,panelWidth,deck-2.0,d-7.0,1.25,.72,tint);
+    }
+    currentMetal=oldM;currentRoughness=oldR;currentSurface=oldS;
+  }
+  // MIDREATION_PRINTED_LABELS_V1
+  // Silkscreen ink is a thin, planar triangle mesh. It follows the same
+  // global tilt as the instrument and has no image/font runtime dependency.
+  static double inkWidth(const string& t,double h){return t.empty()?0.:(6.*t.size()-1.)*h/7.;}
+  void printInk(const string& t,double center,double y,double z,double h,bool rear,Vec3 tint){
+    static const map<char,string> glyphs={
+      {'A',"01110100011000111111100011000110001"},
+      {'B',"11110100011000111110100011000111110"},
+      {'C',"01111100001000010000100001000001111"},
+      {'D',"11110100011000110001100011000111110"},
+      {'E',"11111100001000011110100001000011111"},
+      {'F',"11111100001000011110100001000010000"},
+      {'G',"01111100001000010111100011000101111"},
+      {'H',"10001100011000111111100011000110001"},
+      {'I',"01110001000010000100001000010001110"},
+      {'J',"00111000100001000010100101001001100"},
+      {'K',"10001100101010011000101001001010001"},
+      {'L',"10000100001000010000100001000011111"},
+      {'M',"10001110111010110101100011000110001"},
+      {'N',"10001110011010110011100011000110001"},
+      {'O',"01110100011000110001100011000101110"},
+      {'P',"11110100011000111110100001000010000"},
+      {'Q',"01110100011000110001101011001001101"},
+      {'R',"11110100011000111110101001001010001"},
+      {'S',"01111100001000001110000010000111110"},
+      {'T',"11111001000010000100001000010000100"},
+      {'U',"10001100011000110001100011000101110"},
+      {'V',"10001100011000110001100010101000100"},
+      {'W',"10001100011000110101101011010101010"},
+      {'X',"10001100010101000100010101000110001"},
+      {'Y',"10001100010101000100001000010000100"},
+      {'Z',"11111000010001000100010001000011111"},
+      {'0',"01110100011001110101110011000101110"},
+      {'1',"00100011000010000100001000010001110"},
+      {'2',"01110100010000100010001000100011111"},
+      {'3',"11110000010000101110000010000111110"},
+      {'4',"00010001100101010010111110001000010"},
+      {'5',"11111100001000011110000010000111110"},
+      {'6',"01110100001000011110100011000101110"},
+      {'7',"11111000010001000100010000100001000"},
+      {'8',"01110100011000101110100011000101110"},
+      {'9',"01110100011000101111000010000101110"},
+      {'-',"00000000000000011111000000000000000"},
+      {' ',"00000000000000000000000000000000000"},
+    };
+    const double om=currentMetal,orr=currentRoughness,os=currentSurface;
+    currentMetal=0.;currentRoughness=.84;currentSurface=0.;
+    const double unit=h/7.,width=inkWidth(t,h);
+    // Rear face is viewed from negative Z, so reverse the X basis there.
+    auto at=[&](double u,double v){return rear?Vec3{center+width*.5-u,y+h-v,z}:Vec3{center-width*.5+u,y,z+v};};
+    for(size_t i=0;i<t.size();++i){
+      auto g=glyphs.find(t[i]);if(g==glyphs.end())continue;
+      for(int r=0;r<7;++r)for(int c=0;c<5;){
+        if(g->second[r*5+c]!='1'){++c;continue;}
+        int end=c+1;while(end<5&&g->second[r*5+end]=='1')++end;
+        double a=(i*6+c)*unit,b=(i*6+end)*unit,v=r*unit;
+        quad(at(a,v),at(a,v+unit),at(b,v+unit),at(b,v),tint);
+        c=end;
+      }
+    }
+    currentMetal=om;currentRoughness=orr;currentSurface=os;
+  }
+  Vec3 markingColor(Vec3 c){
+    return .2126*c.x+.7152*c.y+.0722*c.z>.55?Vec3{.065,.075,.09}:Vec3{.94,.95,.93};
+  }
+  void renderPrintedLabels(const Layout& l,const Part& body,double deck){
+    if(!l.spec.printLabels)return;
+    const double x=body.x,z=body.z,w=body.w,d=body.d;
+    const Vec3 ink=markingColor(color(body.color));
+    // Only place ink on the flat rear control platform (or desktop deck).
+    // Avoid the curved edges, keybed, wheel pod, screws and existing vents.
+    double front=z+d-12.;
+    if(l.spec.keys){
+      double keyBack=1e100;
+      for(const Part& p:l.parts)if(p.type=="white_key")keyBack=min(keyBack,p.z);
+      front=keyBack-13.;
+    }
+    const double margin=max(16.,l.spec.caseRadius+5.);
+    const double left=x+margin,right=x+w-margin,back=z+17.;
+    vector<Rect> occupied;
+    for(const Part& p:l.parts)if(p.type!="body")occupied.push_back({p.x,p.z,p.w,p.d});
+    auto fits=[&](double a,double b,double ww,double dd){
+      if(a<left||a+ww>right||b<back||b+dd>front)return false;
+      for(const Rect& r:occupied)if(a<r.x+r.w+1.4&&a+ww>r.x-1.4&&b<r.z+r.d+1.4&&b+dd>r.z-1.4)return false;
+      return true;
+    };
+    auto put=[&](const string& label,double cx,double zz,double h){
+      double ww=inkWidth(label,h),a=cx-ww*.5;
+      if(!fits(a,zz,ww,h))return false;
+      printInk(label,cx,deck+.035,zz,h,false,ink);
+      occupied.push_back({a,zz,ww,h});return true;
+    };
+    // MIDREATION_LOGO_PLACEMENT_V2: constrain explicit choices to their
+    // selected deck region. Never silently move a logo to the opposite side.
+    if(l.spec.brand!="NONE"){
+      bool done=false;
+      const string& position=l.spec.brandPosition;
+      if(position=="auto"){
+        for(double h:{5.,4.,3.}){
+          double ww=inkWidth(l.spec.brand,h);
+          for(double zz:{front-h-1.,back+1.}){
+            for(double cx:{left+ww*.5+1.,x+w*.5,right-ww*.5-1.})
+              if(!done&&put(l.spec.brand,cx,zz,h))done=true;
+          }
+          for(double zz=back;!done&&zz+h<=front;zz+=4.)
+            for(double cx=left+ww*.5;!done&&cx+ww*.5<=right;cx+=4.)
+              done=put(l.spec.brand,cx,zz,h);
+          if(done)break;
+        }
+      }else if(right>left&&front>back){
+        const double third=(right-left)/3.,half=(front-back)*.5;
+        const int col=position.find("left")!=string::npos?0:
+                      position.find("right")!=string::npos?2:1;
+        const bool nearFront=position.find("front-")==0;
+        const double a=left+third*col,b=a+third;
+        const double low=nearFront?back+half:back,high=nearFront?front:back+half;
+        // Prefer the corresponding edge and alignment, then search nearest
+        // free locations in that region only. Reduce font size if needed.
+        for(double h:{5.,4.,3.,2.5,2.}){
+          const double ww=inkWidth(l.spec.brand,h);
+          if(ww>b-a||h>high-low)continue;
+          const double xmin=a+ww*.5,xmax=b-ww*.5;
+          const double preferredX=col==0?xmin:col==2?xmax:(xmin+xmax)*.5;
+          const double preferredZ=nearFront?high-h:low;
+          if(put(l.spec.brand,preferredX,preferredZ,h)){done=true;break;}
+          vector<double> xx{preferredX,xmin,xmax},zz{preferredZ,low,high-h};
+          // Candidates at collision boundaries are sufficient for the
+          // axis-aligned occupied rectangles, and avoid a dense grid scan.
+          for(const Rect& r:occupied){
+            for(double q:{r.x-1.41-ww*.5,r.x+r.w+1.41+ww*.5})
+              if(q>=xmin&&q<=xmax)xx.push_back(q);
+            for(double q:{r.z-1.41-h,r.z+r.d+1.41})
+              if(q>=low&&q<=high-h)zz.push_back(q);
+          }
+          sort(xx.begin(),xx.end());xx.erase(unique(xx.begin(),xx.end()),xx.end());
+          sort(zz.begin(),zz.end());zz.erase(unique(zz.begin(),zz.end()),zz.end());
+          double best=1e100,bx=0.,bz=0.;
+          for(double cz:zz)for(double cx:xx){
+            if(!fits(cx-ww*.5,cz,ww,h))continue;
+            const double score=(cx-preferredX)*(cx-preferredX)+(cz-preferredZ)*(cz-preferredZ);
+            if(score<best){best=score;bx=cx;bz=cz;}
+          }
+          if(best<1e99){done=put(l.spec.brand,bx,bz,h);if(done)break;}
+        }
+      }
+    }
+    // Stable per-family identifiers follow the actual generated parts, not
+    // hardcoded counts or presets. Fallback locations avoid adjacent banks.
+    const map<string,string> prefix={{"knob","K"},{"fader","F"},{"pad","P"},{"button","B"},{"clicky","M"},{"switch","S"},{"display","D"},{"xypad","XY"},{"led","L"},{"footswitch","FS"},{"joystick","J"},{"ribbon","R"},{"port","IO"}};
+    map<string,int> counts;
+    for(const Part& p:l.parts){
+      auto it=prefix.find(p.type);if(it==prefix.end())continue;
+      const string label=it->second+to_string(++counts[p.type]);
+      // Every pad is labeled on its own flat silicone playing surface.
+      // This mirrors the height of premiumControl's rounded pad body.
+      if(p.type=="pad"){
+        const double m=min(p.w,p.d),scale=min(m/20.,1.8);
+        const double top=deck+.85*scale+max(2.5*scale,p.h);
+        const double h=min({3.4,m*.20,p.w*.55*7./(6.*label.size()-1.)});
+        printInk(label,p.x+p.w*.5,top+.035,p.z+(p.d-h)*.5,h,false,
+                 markingColor(shade(color(p.color),.93)));
+        continue; // Never fall back to side or chassis labels for pads.
+      }
+      bool done=false;
+      for(double h:{2.8,2.2,1.8}){
+        double cx=p.x+p.w*.5,ww=inkWidth(label,h);
+        for(double zz:{p.z+p.d+1.7,p.z-h-1.7})if(!done)done=put(label,cx,zz,h);
+        if(!done)done=put(label,p.x-1.7-ww*.5,p.z+(p.d-h)*.5,h);
+        if(!done)done=put(label,p.x+p.w+1.7+ww*.5,p.z+(p.d-h)*.5,h);
+        if(done)break;
+      }
+    }
+  }
+
+  // MIDREATION_MANUFACTURING_DETAILS_V4
+  // Visual rear I/O: vertically centered on the keyboard enclosure,
+  // single USB-C on desktop boards, existing five-port foot-controller bank.
+  void rearRing(double cx,double cy,double z,double inner,double outer,Vec3 tint,int n=32){
+    if(inner<0.||outer<=inner)return;
+    auto at=[&](double a,double r){return Vec3{cx+cos(a)*r,cy+sin(a)*r,z};};
+    for(int i=0;i<n;++i){
+      double a=2*PI*i/n,b=2*PI*(i+1)/n;
+      quad(at(a,outer),at(a,inner),at(b,inner),at(b,outer),tint);
+    }
+  }
+  void rearCylinder(double cx,double cy,double z,double radius,double depth,Vec3 tint,int n=24){
+    auto at=[&](double a,double zz){return Vec3{cx+cos(a)*radius,cy+sin(a)*radius,zz};};
+    for(int i=0;i<n;++i){double a=2*PI*i/n,b=2*PI*(i+1)/n;
+      tri({cx,cy,z},at(b,z),at(a,z),tint);
+      quad(at(a,z),at(b,z),at(b,z+depth),at(a,z+depth),shade(tint,.78));
+    }
+  }
+  struct RearOpening {double x,y,w,h;};
+  void rearFrame(double x,double y,double z,double w,double h,double depth,
+                 const vector<RearOpening>& holes,Vec3 tint){
+    vector<double> xs{x,x+w},ys{y,y+h};
+    for(const auto& a:holes){xs.push_back(a.x);xs.push_back(a.x+a.w);ys.push_back(a.y);ys.push_back(a.y+a.h);}
+    auto uniqueSort=[](vector<double>& v){sort(v.begin(),v.end());v.erase(unique(v.begin(),v.end()),v.end());};
+    uniqueSort(xs);uniqueSort(ys);
+    for(size_t i=0;i+1<xs.size();++i)for(size_t j=0;j+1<ys.size();++j){
+      double a=xs[i],b=xs[i+1],c=ys[j],e=ys[j+1],mx=(a+b)*.5,my=(c+e)*.5;
+      if(a<x||b>x+w||c<y||e>y+h||b-a<1e-7||e-c<1e-7)continue;
+      bool hole=false;
+      for(const auto& p:holes)if(mx>p.x&&mx<p.x+p.w&&my>p.y&&my<p.y+p.h){hole=true;break;}
+      if(!hole)cube(a,c,z,b-a,e-c,depth,tint);
+    }
+  }
+  void renderRearAssembly(const Layout& l,const Part& p){
+    if(l.spec.rearIO=="none")return;
+    const bool desktop=!l.spec.keys && l.spec.kind.find("foot")==string::npos;
+    const bool keyboard=l.spec.keys>0;
+    const double x=p.x,z=p.z,w=p.w;
+    const double oldM=currentMetal,oldR=currentRoughness,oldS=currentSurface;
+    const double center=x+w*.5,edge=max(5.,l.spec.caseRadius);
+    const double deck=keyboard?CONTROL_DECK_HEIGHT:DECK_HEIGHT;
+    const double plateW=desktop?54.:min(154.,w-2*edge-4.);
+    const double pitch=desktop?0.:min(27.,(plateW-46.)/4.);
+    const double cy=keyboard?deck*.5:(desktop?deck*.5:9.15);
+    const double h=desktop?8.2:15.3;
+    const double y=cy-h*.5;
+    const double left=center-plateW*.5,right=center+plateW*.5;
+    const double face=z+.35,back=z+2.65;
+    const Vec3 paint=color(p.color),plate=shade(color("slate"),.43),dark=shade(color("black"),.40),steel=shade(color("silver"),.72);
+
+    currentSurface=0.;currentMetal=.08;currentRoughness=.82;
+    cube(left,y,back,plateW,h,.65,dark);
+    currentMetal=oldM;currentRoughness=oldR;currentSurface=oldS;
+    // Rebuild the inset rear wall above and below the service panel, so
+    // moving the aperture does not leave a gap in the lower enclosure.
+    const double wallBottom=1.5,wallTop=keyboard?deck-1.5:deck-3.9;
+    const double wallLeft=x+edge,wallRight=x+w-edge;
+    auto wall=[&](double ax,double ay,double aw,double ah){
+      if(aw>1e-6&&ah>1e-6)cube(ax,ay,face,aw,ah,3.0-.35,shade(paint,.82));
+    };
+    wall(wallLeft,wallBottom,wallRight-wallLeft,y-wallBottom);
+    wall(wallLeft,y+h,wallRight-wallLeft,wallTop-y-h);
+    wall(wallLeft,y,left-wallLeft-.65,h);
+    wall(right+.65,y,wallRight-right-.65,h);
+
+    currentSurface=0.;currentMetal=.46;currentRoughness=.46;
+    vector<RearOpening> holes;
+    if(desktop){
+      holes.push_back({center-4.7,cy-2.1,9.4,4.2});
+    }else{
+      const double usbBX=center-2*pitch;
+      const double midiInX=center-pitch;
+      const double midiOutX=center;
+      const double sustainX=center+pitch;
+      const double powerX=center+2*pitch;
+      holes.push_back({usbBX-6.4,cy-5.4,12.8,10.8});
+      holes.push_back({midiInX-6.65,cy-6.65,13.3,13.3});
+      holes.push_back({midiOutX-6.65,cy-6.65,13.3,13.3});
+      holes.push_back({sustainX-4.7,cy-4.7,9.4,9.4});
+      holes.push_back({powerX-4.7,cy-4.7,9.4,9.4});
+    }
+    holes.push_back({left+3.,cy-2.1,4.2,4.2});
+    holes.push_back({right-7.2,cy-2.1,4.2,4.2});
+    rearFrame(left,y,face,plateW,h,back-face,holes,plate);
+
+    if(desktop){
+      currentMetal=.76;currentRoughness=.27;
+      cube(center-4.7,cy-2.1,face+.10,9.4,.52,1.0,steel);
+      cube(center-4.7,cy+1.58,face+.10,9.4,.52,1.0,steel);
+      cube(center-4.7,cy-1.58,face+.10,.45,3.16,1.0,steel);
+      cube(center+4.25,cy-1.58,face+.10,.45,3.16,1.0,steel);
+      currentMetal=0.;currentRoughness=.69;
+      cube(center-3.1,cy-.43,z+1.72,6.2,.86,.78,shade(color("black"),1.55));
+    }else{
+      const double usbBX=center-2*pitch;
+      const double midiInX=center-pitch;
+      const double midiOutX=center;
+      const double sustainX=center+pitch;
+      const double powerX=center+2*pitch;
+      currentMetal=.78;currentRoughness=.29;
+      cube(usbBX-6.4,cy-5.4,face+.10,12.8,.65,1.1,steel);
+      cube(usbBX-6.4,cy+4.75,face+.10,12.8,.65,1.1,steel);
+      cube(usbBX-6.4,cy-4.75,face+.10,.65,9.5,1.1,steel);
+      cube(usbBX+5.75,cy-4.75,face+.10,.65,9.5,1.1,steel);
+      currentMetal=0.;currentRoughness=.68;
+      cube(usbBX-3.75,cy-1.15,z+1.75,7.5,2.3,.75,shade(color("black"),1.55));
+      currentMetal=.78;currentRoughness=.31;
+      for(double dx:{-2.7,-.9,.9,2.7})cube(usbBX+dx-.22,cy+1.14,z+1.8,.44,.13,.55,steel);
+
+      for(double cx:{midiInX,midiOutX}){
+        currentMetal=.70;currentRoughness=.32;
+        rearRing(cx,cy,face+.12,5.25,6.5,steel);
+        currentMetal=0.;currentRoughness=.80;
+        rearCylinder(cx,cy,z+2.32,5.20,.25,dark,32);
+        currentMetal=.75;currentRoughness=.32;
+        for(int i=0;i<5;++i){double a=PI*.15+i*PI*.85/4.;
+          rearCylinder(cx+3.15*cos(a),cy+3.15*sin(a),z+1.85,.43,.48,steel,12);
+        }
+        currentMetal=0.;currentRoughness=.68;
+        cube(cx-.6,cy-5.0,z+1.55,1.2,1.0,.85,shade(color("black"),1.25));
+      }
+
+      currentMetal=.83;currentRoughness=.25;
+      rearRing(sustainX,cy,face+.12,3.05,4.55,steel,36);
+      currentMetal=0.;currentRoughness=.75;
+      rearRing(powerX,cy,face+.12,3.25,4.55,shade(color("black"),1.45),36);
+      currentMetal=.78;currentRoughness=.27;
+      rearRing(powerX,cy,z+1.0,2.45,3.1,steel,28);
+      rearCylinder(powerX,cy,z+1.05,.85,1.4,steel,20);
+    }
+
+    currentMetal=.80;currentRoughness=.36;
+    for(double cx:{left+5.1,right-5.1}){
+      rearRing(cx,cy,z+1.02,1.65,2.03,steel,24);
+      auto cap=[&](double start,double stop){
+        const double r=1.65,zz=z+1.16;
+        Vec3 pivot{cx,cy+(start>PI?-.20:.20),zz};
+        for(int j=0;j<12;++j){double a=start+(stop-start)*j/12.,b=start+(stop-start)*(j+1)/12.;
+          tri(pivot,{cx+r*cos(b),cy+r*sin(b),zz},{cx+r*cos(a),cy+r*sin(a),zz},steel);
+        }
+      };
+      cap(.13,PI-.13);cap(PI+.13,2*PI-.13);
+    }
+    // Port labels on the solid surround ABOVE the service plate, not on
+    // the sockets, and oriented for a person looking at the rear wall.
+    if(l.spec.printLabels){
+      const Vec3 ink=markingColor(paint);
+      const double textY=y+h+(desktop?1.8:3.2),inkZ=face-.035;
+      if(desktop)printInk("USB-C",center,textY,inkZ,2.8,true,ink);
+      else{
+        const vector<string> names={"USB-B","MIDI IN","MIDI OUT","SUSTAIN","DC IN"};
+        const double size=min(2.8,(pitch-2.)*7./47.);
+        for(int i=0;i<5;++i)printInk(names[i],center+(i-2)*pitch,textY,inkZ,size,true,ink);
+      }
+    }
+    currentMetal=oldM;currentRoughness=oldR;currentSurface=oldS;
+  }
   void renderChassis(const Layout &l,const Part &p,Vec3 c,double deck){
     const double x=p.x,z=p.z,w=p.w,d=p.d;
-    const Vec3 side=l.spec.panels=="wood"?color("wood"):shade(c,.71);
+    const Vec3 side=shade(c,.71);
+    const double shellInset=panelStyle(l.spec.panels)=="matching"?0.:.85;
+    const double rearInset=l.spec.rearIO=="none"?0.:3.0;
     if(!l.spec.keys){
       // Standard desktop/foot controller: a single full-size top deck. Its
       // outer shell always rises to the same mounting height as the controls.
-      roundedPrism(x,0,z,w,max(4.,deck-3.9),d,l.spec.caseRadius,3.8,shade(c,.77));
+      roundedPrism(x+shellInset,0,z+rearInset,w-2*shellInset,max(4.,deck-3.9),d-rearInset,l.spec.caseRadius,3.8,shade(c,.77));
       roundedPrism(x+1.8,deck-5.6,z+1.8,w-3.6,5.6,d-3.6,10.0,1.35,shade(c,1.12));
       roundedPrism(x+1.8,3.8,z+14,5.5,max(5.,deck-10.7),d-28,2.4,1.0,side);
       roundedPrism(x+w-7.3,3.8,z+14,5.5,max(5.,deck-10.7),d-28,2.4,1.0,side);
@@ -692,18 +1208,24 @@ struct Mesh {
       const double lowShellTop=18.7;
       // Lower case is continuous, but does not fill the height below the rear
       // control panel. The keys are mounted a few millimeters above a dark tray.
-      roundedPrism(x,0,z,w,lowShellTop,d,l.spec.caseRadius,2.6,shade(c,.74));
+      roundedPrism(x+shellInset,0,z+rearInset,w-2*shellInset,lowShellTop,d-rearInset,l.spec.caseRadius,2.6,shade(c,.74));
+      const double trayM=currentMetal,trayR=currentRoughness,trayS=currentSurface;
+      currentMetal=0.;currentRoughness=.90;currentSurface=5.;
       roundedPrism(keyLeft-4.5,lowShellTop-1.1,keyBack-3.6,
-                   keyW+9.0,KEYBED_DECK_HEIGHT-lowShellTop+.45,keyD+5.5,
+                   keyW+9.0,keyboardTrayHeight(l.spec.keyAction)-lowShellTop+1.1,keyD+5.5,
                    2.8,.65,shade(color("black"),.80));
+      currentMetal=trayM;currentRoughness=trayR;currentSurface=trayS;
       // Upper control platform: only occupies space *behind* the keys. Its
       // upper surface and all encoders/faders share CONTROL_DECK_HEIGHT.
       const double panelFront=keyBack-7.0;
-      const double panelDepth=panelFront-(z+1.8);
+      // Leave the same rear cavity behind the raised connector bank as
+      // behind the lower shell, without moving the front edge of the deck.
+      const double rearPanelStart=z+max(1.8,rearInset);
+      const double panelDepth=panelFront-rearPanelStart;
       if(panelDepth>2.0){
-        roundedPrism(x+1.8,lowShellTop-1.1,z+1.8,w-3.6,
+        roundedPrism(x+1.8,lowShellTop-1.1,rearPanelStart,w-3.6,
                      deck-(lowShellTop-1.1),panelDepth,10.0,2.0,shade(c,1.10));
-        roundedPrism(x+3.8,deck-.9,z+3.8,w-7.6,.9,max(1.0,panelDepth-3.2),
+        roundedPrism(x+3.8,deck-.9,z+3.8,w-7.6,.9,max(1.0,panelFront-(z+1.8)-3.2),
                      8.5,.27,shade(c,1.07));
       }
       // MIDREATION_FLUSH_WHEEL_POD_V3
@@ -768,10 +1290,11 @@ struct Mesh {
       }
       // Rear keybed cover: the lip extends ~15 mm over the backs of the black
       // keys but stays physically ABOVE their molded top surfaces.
-      roundedPrism(keyLeft-7.0,deck-4.2,keyBack-7.5,keyW+14.0,4.2,
+      const double coverThickness=KEYBED_REAR_COVER_THICKNESS;
+      roundedPrism(keyLeft-7.0,deck-coverThickness,keyBack-7.5,keyW+14.0,coverThickness,
                    7.5+l.spec.keybedOverhang,
                    2.3,1.0,shade(c,.96));
-      roundedPrism(keyLeft-5.8,deck-4.32,keyBack+13.1,keyW+11.6,.33,1.15,
+      roundedPrism(keyLeft-5.8,deck-coverThickness-.12,keyBack+13.1,keyW+11.6,.33,1.15,
                    .45,.08,shade(color("black"),.83));
       // Raised end cheeks and front fallboard lip frame the exposed white keys.
       // Their x/z footprints stay outside the playable key rectangles.
@@ -805,9 +1328,12 @@ struct Mesh {
         }
       }
     }
+    const double footM=currentMetal,footR=currentRoughness,footS=currentSurface;
+    currentMetal=0.;currentRoughness=.92;currentSurface=5.;
     // Rubber feet work for both controller-only boards and keyboards.
     for(double fx:{x+23,x+w-23})for(double fz:{z+20,z+d-20})
       roundedPrism(fx-11,-4.0,fz-7,22.,4.,14.,3.0,.8,shade(color("black"),.63));
+    currentMetal=footM;currentRoughness=footR;currentSurface=footS;
   }
 
   // MIDREATION_PHOTOREAL_MATERIALS_V1 — subtle manufactured details
@@ -834,7 +1360,7 @@ struct Mesh {
         // The black felt dust strip is recessed under the rear of the keys.
         // Don't place solid housing across the playable portion of the keycaps.
         currentMetal=.01;currentRoughness=.91;
-        roundedPrism(keyL-1.,KEYBED_DECK_HEIGHT-.85,keyBack+1.2,
+        roundedPrism(keyL-1.,keyboardTrayHeight(l.spec.keyAction)-.85,keyBack+1.2,
                      keyR-keyL+2.,.8,3.4,.38,.12,shade(color("black"),.61));
         // Narrow reveal at the front where the keys emerge from the housing.
         roundedPrism(keyL-1.,18.9,keyFront+1.2,
@@ -877,7 +1403,7 @@ struct Mesh {
         // Felt dust guard at the rear of the piano mechanism: below the key
         // tops so it never looks like a solid strip lying across the keys.
         currentMetal=0.;currentRoughness=.94;
-        roundedPrism(left-1.8,KEYBED_DECK_HEIGHT-.55,back+4.,
+        roundedPrism(left-1.8,keyboardTrayHeight(l.spec.keyAction)-.55,back+4.,
                      span+3.6,.9,5.,.55,.22,shade(color("black"),.72));
         // Thin satin-metal reveal directly behind the black-key hinge region.
         // The original deck overhang continues to carry the structure.
@@ -905,7 +1431,7 @@ struct Mesh {
     currentMetal=oldMetal;currentRoughness=oldRough;
   }
 
-  void cgiControlDetails(const Part &p,double deck,const string &profile){
+  void cgiControlDetails(const Part &p,double deck,const string & /*profile*/){
     const double x=p.x,z=p.z,w=p.w,d=p.d;
     const double cx=x+w*.5,cz=z+d*.5;
     const double oldMetal=currentMetal,oldRough=currentRoughness;
@@ -920,16 +1446,203 @@ struct Mesh {
       currentMetal=.02;currentRoughness=.28;
       cylinder(x+w-3.1,deck+4.05,z+3.0,.65,.12,
                shade(color(p.color),1.34),12);
-    }else if(p.type=="black_key"){
-      const double thick=profile=="waterfall"?7.0:8.6;
-      // Narrow specular line on the angled black-key top; a real mesh surface.
-      currentMetal=.01;currentRoughness=.38;
-      const double top=KEYBED_DECK_HEIGHT+4.6+thick+.64;
-      if(w>5 && d>15)
-        roundedPrism(x+1.8,top,z+3,w-3.6,.10,min(2.0,d*.13),.50,.03,
-                     shade(color("black"),1.70));
     }
     currentMetal=oldMetal;currentRoughness=oldRough;
+  }
+
+  // MIDREATION_PREMIUM_CONTROLS_V1
+  // Profile of a turned part: ordered (height,radius) rings, in millimeters.
+  // Optional knurling is geometry on intermediate rings, not a texture.
+  void turnedControl(double cx,double cz,const vector<pair<double,double>>& profile,
+                     Vec3 c,int segments=48,double knurl=0.){
+    if(profile.size()<2)return;
+    auto at=[&](size_t k,int i){
+      double a=2*PI*i/segments;
+      double r=profile[k].second;
+      if(k>0&&k+1<profile.size())r+=((i%2)?-knurl:knurl);
+      return Vec3{cx+r*cos(a),profile[k].first,cz+r*sin(a)};
+    };
+    for(size_t k=0;k+1<profile.size();++k)for(int i=0;i<segments;++i){
+      int j=(i+1)%segments;
+      quad(at(k,i),at(k+1,i),at(k+1,j),at(k,j),c);
+    }
+    for(int i=0;i<segments;++i){
+      int j=(i+1)%segments;
+      tri({cx,profile.front().first,cz},at(0,i),at(0,j),c);
+      tri({cx,profile.back().first,cz},at(profile.size()-1,j),at(profile.size()-1,i),c);
+    }
+  }
+  // Open rectangular frame: the pocket is below the rim, not a dark decal
+  // painted over a solid top. Each strip stays within the allocated footprint.
+  void controlFrame(double x,double y,double z,double w,double d,double h,
+                    double side,double end,Vec3 c){
+    if(w<=2*side||d<=2*end||h<=0)return;
+    cube(x,y,z,side,h,d,c);
+    cube(x+w-side,y,z,side,h,d,c);
+    cube(x+side,y,z,w-2*side,h,end,c);
+    cube(x+side,y,z+d-end,w-2*side,h,end,c);
+  }
+  bool premiumControl(const Part&p,double deck){
+    const string& t=p.type;
+    if(t!="knob"&&t!="fader"&&t!="pad"&&t!="button"&&t!="clicky"&&
+       t!="display"&&t!="xypad"&&t!="switch"&&t!="led"&&t!="footswitch"&&
+       t!="joystick"&&t!="ribbon"&&t!="port")return false;
+    const double x=p.x,z=p.z,w=p.w,d=p.d,cx=x+w*.5,cz=z+d*.5;
+    const double m=min(w,d),s=min(m/20.,1.8);
+    const Vec3 c=color(p.color),dark=color("black"),steel=color("steel"),silver=color("silver");
+    const double oldMetal=currentMetal,oldRough=currentRoughness;
+    auto mat=[&](double metal,double rough){currentMetal=metal;currentRoughness=rough;};
+    // All dimensions are scaled or bounded by the layout footprint. There is
+    // no fixed-width decorative overhang, even for 4 mm grammar overrides.
+    if(t=="knob"){
+      const double r=m*.5,h=max(4.*s,p.h);
+      mat(.82,.28);
+      turnedControl(cx,cz,{{deck,r*.76},{deck+.65*s,r*.86},{deck+1.15*s,r*.82}},steel);
+      mat(.03,.52);
+      turnedControl(cx,cz,{{deck+.8*s,r*.59},{deck+1.4*s,r*.66},{deck+2.0*s,r*.66}},shade(dark,1.35));
+      const double b=deck+min(h*.28,2.0*s),top=deck+h;
+      mat(.48,.35);
+      turnedControl(cx,cz,{{b,r*.66},{b+(top-b)*.13,r*.78},{b+(top-b)*.25,r*.76},
+        {b+(top-b)*.77,r*.71},{b+(top-b)*.88,r*.68},{top,r*.60}},shade(c,.95),64,r*.018);
+      mat(.82,.23);
+      turnedControl(cx,cz,{{top-.16*s,r*.57},{top+.24*s,r*.57},{top+.45*s,r*.51}},shade(silver,.93));
+      mat(.0,.46);
+      roundedPrism(cx-r*.055,top+.45*s,cz-r*.48,r*.11,.16*s,r*.32,r*.035,.04*s,color("ivory"));
+      // Scale ticks stay on the deck inside the allocated component footprint.
+      for(int i=0;i<11;++i){
+        double a=PI*.65+i*PI*1.7/10.,ra=r*.88,rb=r*.96;
+        rod({cx+ra*cos(a),deck+.12*s,cz+ra*sin(a)},
+            {cx+rb*cos(a),deck+.12*s,cz+rb*sin(a)},min(r*.016,.09*s),min(r*.016,.09*s),shade(silver,.85),5);
+      }
+    }else if(t=="fader"){
+      const double rim=min(1.4,m*.16),slotW=w*.32,slotD=d*.82;
+      const double y=deck+min(1.35,m*.12),floor=deck+.12*s;
+      mat(.76,.32);
+      controlFrame(x,deck,z,w,d,y-deck,(w-slotW)*.5,(d-slotD)*.5,shade(steel,.72));
+      mat(.01,.85);
+      cube(cx-slotW*.5,floor,z+(d-slotD)*.5,slotW,.12*s,slotD,shade(dark,.65));
+      mat(.62,.35);
+      cube(cx-slotW*.11,floor+.12*s,z+(d-slotD)*.5,slotW*.22,.14*s,slotD,shade(steel,.62));
+      for(int i=0;i<11;++i){
+        double zz=z+d*(.12+.076*i),len=(i%5==0)?.19*w:.11*w;
+        double tickD=min(.45,d*.025);
+        mat(.0,.58);
+        cube(x+rim*.25,y,zz,len,.09*s,tickD,shade(silver,1.04));
+        cube(x+w-rim*.25-len,y,zz,len,.09*s,tickD,shade(silver,1.04));
+      }
+      const double capW=w*.90,capD=min(d*.42,max(5.,w*.64)),capZ=z+d*.47;
+      const double capH=max(3.0*s,min(7.,p.h+1.5)),bottom=y+.90*s;
+      mat(.75,.32);
+      cylinder(cx,floor+.12*s,capZ,min(slotW*.29,1.25*s),bottom-floor+.03*s,steel,16);
+      mat(.02,.55);
+      roundedPrism(cx-capW*.5,bottom,capZ-capD*.5,capW,capH,capD,min(2.5,capD*.22),min(1.3,capH*.27),shade(dark,1.55));
+      mat(.06,.40);
+      roundedPrism(cx-capW*.39,bottom+capH-.22*s,capZ-capD*.33,capW*.78,.55*s,capD*.66,capD*.15,.18*s,shade(c,.88));
+      mat(.0,.48);
+      for(int i=-2;i<=2;++i)
+        roundedPrism(cx-capW*.28,bottom+capH+.33*s,capZ+i*capD*.10-capD*.018,
+                     capW*.56,.16*s,capD*.036,capD*.012,.035*s,shade(dark,1.28));
+    }else if(t=="pad"){
+      const double rim=m*.065,h=max(2.5*s,p.h),y=deck+.85*s;
+      mat(.04,.55);
+      roundedPrism(x,deck,z,w,.90*s,d,m*.12,.24*s,shade(dark,1.24));
+      mat(.0,.72);
+      roundedPrism(x+rim,y,z+rim,w-2*rim,h,d-2*rim,m*.12,min(h*.30,1.3*s),shade(c,.93));
+      // A rounded satin playing surface, without a floating second block.
+    }else if(t=="button"||t=="clicky"){
+      const bool mechanical=t=="clicky";
+      const double rim=m*.09,h=mechanical?max(4.,p.h):max(2.,p.h),base=.95*s;
+      mat(.04,.55);
+      roundedPrism(x,deck,z,w,base,d,m*.15,.30*s,shade(dark,1.25));
+      if(mechanical){
+        mat(.42,.45);
+        roundedPrism(cx-w*.27,deck+base-.1*s,cz-d*.27,w*.54,h*.40,d*.54,m*.09,.36*s,shade(steel,.76));
+      }
+      const double capBase=deck+base+(mechanical?h*.36:0.);
+      const double capH=mechanical?h*.64:h;
+      mat(.0,mechanical?.43:.32);
+      roundedPrism(x+rim,capBase,z+rim,w-2*rim,capH,d-2*rim,m*.14,min(capH*.29,.85*s),shade(c,.96));
+      mat(.0,.45);
+      roundedPrism(cx-w*.19,capBase+capH,cz-d*.025,w*.38,.10*s,d*.05,m*.018,.025*s,color("ivory"));
+    }else if(t=="display"||t=="xypad"){
+      const double bezel=m*.075,frameH=min(3.2,m*.13),glassY=deck+frameH*.70;
+      mat(.08,.48);
+      roundedPrism(x,deck,z,w,frameH*.45,d,m*.09,frameH*.12,shade(dark,1.15));
+      mat(.63,.30);
+      controlFrame(x+bezel*.25,deck+frameH*.40,z+bezel*.25,w-bezel*.5,d-bezel*.5,
+                   frameH*.60,bezel*.75,bezel*.75,shade(steel,.70));
+      mat(.02,.14);
+      roundedPrism(x+bezel,glassY,z+bezel,w-2*bezel,frameH*.13,d-2*bezel,m*.03,frameH*.04,shade(color("screen"),.67));
+      const double inkY=glassY+frameH*.13+.015;
+      mat(.0,.38);
+      if(t=="display"){
+        // Geometry-only waveform, header and level meters inside the glass.
+        double pad=bezel+m*.07;
+        for(int i=1;i<23;++i){
+          auto pt=[&](int j){return Vec3{x+pad+(w-2*pad)*j/22.,inkY,z+d*(.48+.12*sin(j*.47)+.035*sin(j*1.19))};};
+          rod(pt(i-1),pt(i),m*.006,m*.006,shade(color("cyan"),1.1),6);
+        }
+        cube(x+w*.14,inkY,z+d*.20,w*.30,frameH*.045,d*.025,color("cyan"));
+        for(int i=0;i<5;++i){
+          double ht=d*(.055+.026*(i%3));
+          cube(x+w*(.57+.048*i),inkY,z+d*.79-ht,w*.026,frameH*.045,ht,color("teal"));
+        }
+      }else{
+        for(int i=1;i<4;++i){
+          double xx=x+w*(.16+.17*i),zz=z+d*(.16+.17*i);
+          cube(xx,inkY,z+d*.16,w*.007,frameH*.04,d*.68,shade(steel,.65));
+          cube(x+w*.16,inkY,zz,w*.68,frameH*.04,d*.009,shade(steel,.65));
+        }
+        cylinder(cx,inkY,cz,m*.035,frameH*.055,color("cyan"),24);
+      }
+    }else if(t=="switch"||t=="footswitch"||t=="led"||t=="joystick"){
+      const double r=m*.5;
+      mat(.72,.31);
+      turnedControl(cx,cz,{{deck,r*.72},{deck+.7*s,r*.87},{deck+1.25*s,r*.77}},shade(steel,.86),36);
+      if(t=="switch"){
+        mat(.72,.24);
+        turnedControl(cx,cz,{{deck+1.15*s,r*.49},{deck+2.5*s,r*.46},{deck+2.9*s,r*.35}},silver,12);
+        const double y=deck+max(5.*s,p.h);
+        Vec3 a{cx,deck+2.8*s,cz},b{cx+r*.22,y,cz-r*.17};
+        rod(a,b,min(r*.17,1.7*s),min(r*.13,1.3*s),silver,20);
+        turnedControl(b.x,b.z,{{y-.30*s,r*.14},{y+.55*s,r*.26},{y+2.1*s,r*.22}},shade(steel,.96),24);
+      }else if(t=="footswitch"){
+        mat(.85,.24);
+        const double y=deck+max(5.*s,p.h);
+        turnedControl(cx,cz,{{deck+1.2*s,r*.54},{deck+2.9*s,r*.54},{deck+3.3*s,r*.40}},steel,12);
+        turnedControl(cx,cz,{{deck+3.2*s,r*.26},{y-1.5*s,r*.26},{y-.6*s,r*.42},{y+.45*s,r*.42},{y+.85*s,r*.34}},silver,36);
+      }else if(t=="led"){
+        mat(.0,.25);
+        turnedControl(cx,cz,{{deck+1.1*s,r*.49},{deck+2.5*s,r*.49},{deck+3.5*s,r*.39},{deck+3.9*s,r*.16}},shade(c,1.26),36);
+      }else{
+        mat(.01,.72);
+        turnedControl(cx,cz,{{deck+1.2*s,r*.65},{deck+2.7*s,r*.54},{deck+4.*s,r*.24}},shade(dark,1.36),40);
+        const double y=deck+max(6.*s,p.h*.80);
+        Vec3 a{cx,deck+3.5*s,cz},b{cx+r*.12,y,cz-r*.12};
+        mat(.68,.31);rod(a,b,min(r*.095,1.7*s),min(r*.085,1.5*s),steel,20);
+        mat(.01,.54);
+        turnedControl(b.x,b.z,{{y-.65*s,r*.20},{y+.3*s,r*.34},{y+2.0*s,r*.38},{y+3.3*s,r*.28}},shade(c,.85),40);
+      }
+    }else if(t=="ribbon"){
+      const double rim=m*.12;
+      mat(.03,.48);
+      roundedPrism(x,deck,z,w,1.25*s,d,m*.20,.32*s,shade(dark,1.22));
+      mat(.0,.69);
+      roundedPrism(x+rim,deck+1.15*s,z+rim,w-2*rim,.40*s,d-2*rim,m*.12,.13*s,shade(c,.85));
+      mat(.0,.52);
+      cube(cx-w*.005,deck+1.55*s,z+d*.23,w*.01,.07*s,d*.54,shade(silver,.88));
+    }else if(t=="port"){
+      const double rim=m*.17,h=max(1.0,m*.16);
+      mat(.72,.30);
+      controlFrame(x,deck,z,w,d,h,rim,rim,shade(steel,.78));
+      mat(.0,.87);
+      cube(x+rim,deck+.03,z+rim,w-2*rim,.10*s,d-2*rim,dark);
+      mat(.48,.42);
+      for(int i=0;i<4;++i)
+        cube(x+w*(.27+.13*i),deck+.03+.10*s,z+d*.28,w*.045,.18*s,d*.35,color("gold"));
+    }
+    currentMetal=oldMetal;currentRoughness=oldRough;
+    return true;
   }
 
   void build(const Layout &l){
@@ -945,8 +1658,8 @@ struct Mesh {
       double cx=x+w*.5,cz=z+d*.5;
       // Keep per-object material identity through OBJ export. These values
       // are not guessed from color: metal/rubber/ivory have different surfaces.
-      currentMetal=.10;currentRoughness=.38;
-      if(p.type=="body") {currentMetal=.54;currentRoughness=.28;}
+      currentMetal=.10;currentRoughness=.38;currentSurface=0.;
+      if(p.type=="body") {const auto surface=chassisStyle(l.spec);currentMetal=surface.metal;currentRoughness=surface.rough;currentSurface=surface.kind;}
       else if(p.type=="white_key") {currentMetal=.01;currentRoughness=.24;}
       else if(p.type=="black_key") {currentMetal=.01;currentRoughness=.36;}
       else if(p.type=="knob" || p.type=="switch" || p.type=="footswitch")
@@ -960,98 +1673,14 @@ struct Mesh {
         {currentMetal=.025;currentRoughness=.40;}
       if(p.type=="body"){
         renderChassis(l,p,c,deck);
+        renderRearAssembly(l,p);
+        renderPrintedLabels(l,p,deck);
+        renderEndPanels(l,p,deck);
+        currentSurface=0.; // fasteners and trim keep their own optical values
         cgiHousingDetails(l,p,deck);
         photorealDetails(l,p,deck);
-      }else if(p.type=="knob"){
-        double r=min(w,d)*.43,h=max(7.,p.h);
-        cylinder(cx,deck,cz,r,1.15,shade(color("steel"),.78),36);
-        ring(cx,deck+1.3,cz,r*.82,r*.97,shade(c,1.2));
-        taperedCylinder(cx,deck+1.2,cz,r*.81,r*.73,2.6,shade(color("dark"),1.55),40);
-        taperedCylinder(cx,deck+3.5,cz,r*.73,r*.66,h-3.2,shade(color("slate"),.87),40);
-        cylinder(cx,deck+h+.3,cz,r*.63,1.25,shade(color("steel"),.9),40);
-        for(int j=0;j<20;j++){
-          double a=2*PI*j/20,ridge=r*.725;
-          rod({cx+ridge*cos(a),deck+5.2,cz+ridge*sin(a)},
-              {cx+ridge*.91*cos(a),deck+h-1,cz+ridge*.91*sin(a)},.24,.22,shade(color("steel"),1.12),6);
-        }
-        cube(cx-.8,deck+h+1.56,cz-r*.54,1.6,.22,r*.32,color("ivory"));
-        for(int j=0;j<9;j++){
-          double a=PI*.67+j*PI*1.65/8.;
-          double rr=r*1.12;
-          rod({cx+cos(a)*rr,deck+1.3,cz+sin(a)*rr},
-              {cx+cos(a)*(rr+1.25),deck+1.3,cz+sin(a)*(rr+1.25)},.22,.22,color("silver"),5);
-        }
-      }else if(p.type=="fader"){
-        // Metal outer bezel, recessed slider slot, calibrated ticks, and a
-        // contoured thumb cap with molded grip ribs.
-        roundedPrism(x,deck,z,w,1.15,d,2.5,.45,shade(color("steel"),.71));
-        roundedPrism(cx-3.0,deck+1,z+4,6.0,.3,d-8,2.3,.12,color("black"));
-        roundedPrism(cx-.65,deck+1.3,z+5,1.3,.30,d-10,.50,.1,shade(color("steel"),.62));
-        for(int i=0;i<11;i++){
-          double zz=z+5.4+i*(d-10.8)/10.;
-          double len=(i%5==0)?3.3:1.75;
-          cube(x+.8,deck+1.20,zz,len,.18,.52,shade(color("silver"),.85));
-          cube(x+w-.8-len,deck+1.20,zz,len,.18,.52,shade(color("silver"),.85));
-        }
-        double pos=.46,capZ=z+5+(d-10)*pos;
-        cylinder(cx,deck+1.4,capZ,1.35,3.4,color("steel"),14);
-        roundedPrism(x-2,deck+4.25,capZ-5.6,w+4,4.35,11.2,2.8,1.25,shade(color("slate"),.68));
-        roundedPrism(x-1,deck+7.3,capZ-4.45,w+2,2.25,8.9,2.2,.55,shade(color("silver"),.97));
-        for(int j=-2;j<=2;j++){
-          double zz=capZ+j*1.16;
-          cube(cx-w*.30,deck+9.5,zz,w*.60,.18,.40,shade(c,1.26));
-        }
-      }else if(p.type=="pad"){
-        roundedPrism(x,deck,z,w,1.5,d,4.0,.7,shade(color("dark"),1.0));
-        roundedPrism(x+1.9,deck+1.5,z+1.9,w-3.8,max(2.5,p.h-1.4),d-3.8,3.5,1.1,shade(c,1.08));
-        roundedPrism(x+4,deck+max(3.3,p.h),z+3.3,w-8,.33,d-7,2.2,.1,shade(c,1.23));
-      }else if(p.type=="button"||p.type=="clicky"){
-        bool mechanical=p.type=="clicky";
-        roundedPrism(x,deck,z,w,1.45,d,2.75,.55,shade(color("dark"),1.05));
-        if(mechanical){
-          roundedPrism(x+3.8,deck+1.4,z+2.9,w-7.6,3.2,d-5.8,2.2,.65,shade(color("steel"),.68));
-          roundedPrism(x+1.5,deck+4.4,z+1.0,w-3,5.0,d-2,3.0,1.35,shade(c,1.1));
-          roundedPrism(x+4,deck+9.0,z+3.4,w-8,.65,d-6.8,1.8,.22,shade(c,1.2));
-        }else{
-          roundedPrism(x+1.3,deck+1.4,z+1.5,w-2.6,2.6,d-3,2.75,.85,shade(c,1.10));
-          cube(x+w*.25,deck+4.1,z+d*.43,w*.50,.12,.65,shade(color("white"),.82));
-        }
-      }else if(p.type=="display"||p.type=="xypad"){
-        roundedPrism(x,deck,z,w,2.7,d,4.5,1.1,shade(color("black"),1.4));
-        roundedPrism(x+2.2,deck+2.7,z+2.2,w-4.4,1.0,d-4.4,3.8,.35,shade(color("steel"),.60));
-        roundedPrism(x+4.8,deck+3.55,z+4.8,w-9.6,.22,d-9.6,2.1,.07,shade(color("screen"),.92));
-        // Geometry-only user interface elements; no external texture dependencies.
-        if(p.type=="display"){
-          double z0=z+d*.52;
-          for(int i=0;i<23;i++){
-            double xx=x+8+i*(w-16)/22.;
-            double y0=deck+3.80;
-            double zz=z0+sin(i*.47)*d*.13+sin(i*.13)*d*.05;
-            if(i>0){double prevX=x+8+(i-1)*(w-16)/22.;
-              double prevZ=z0+sin((i-1)*.47)*d*.13+sin((i-1)*.13)*d*.05;
-              rod({prevX,y0,prevZ},{xx,y0,zz},.43,.43,shade(color("cyan"),1.26),6);
-            }
-          }
-          roundedPrism(x+8,deck+3.82,z+9,w*.30,.20,1.5,.5,.05,shade(color("cyan"),1.10));
-          for(int i=0;i<5;i++){
-            double xx=x+w*.52+i*(w*.38/5);
-            double ht=(2+i%3)*d*.045;
-            roundedPrism(xx,deck+3.82,z+d*.73-ht,3.0,.20,ht,.65,.04,shade(color("teal"),1.12));
-          }
-        }else{
-          roundedPrism(x+w*.22,deck+3.82,z+6,w*.56,.2,1.2,.4,.06,shade(color("cyan"),1.3));
-        }
-        // Screws on each display corner.
-        for(double px:{x+2.8,x+w-2.8})for(double zz:{z+2.8,z+d-2.8})
-          cylinder(px,deck+2.7,zz,.78,.25,color("steel"),10);
-      }else if(p.type=="switch"){
-        cylinder(cx,deck,cz,min(w,d)*.40,1.1,shade(color("steel"),.8),28);
-        ring(cx,deck+1.16,cz,min(w,d)*.23,min(w,d)*.37,shade(color("steel"),1.07),28);
-        cylinder(cx,deck+1.2,cz,3.5,2.,shade(color("dark"),1.25),20);
-        // Angled chrome toggle stem with a rounded grip.
-        Vec3 a{cx,deck+3,cz},b{cx+3.1,deck+15,cz-1.9};
-        rod(a,b,1.8,1.2,shade(color("silver"),1.03),18);
-        cylinder(b.x,deck+15,b.z,2.6,2.9,shade(color("steel"),.93),20);
+      }else if(premiumControl(p,deck)){
+        // Component was generated by the footprint-safe physical mesh builder.
       }else if(p.type=="wheel"){
         // MIDREATION_FLUSH_WHEEL_POD_V3: wheel rises through a REAL well in
         // the keyboard's flush upper shell. No dropped side shelf or floating
@@ -1089,29 +1718,8 @@ struct Mesh {
             {cx+2.7,wheelCenter+r+.22,cz},.33,.33,shade(c,.94),8);
       }else if(p.type=="white_key")keyWhite(p,keyProfile);
       else if(p.type=="black_key")keyBlack(p,keyProfile);
-      else if(p.type=="led"){
-        cylinder(cx,deck,cz,min(w,d)*.44,.72,shade(color("dark"),1.0),24);
-        ring(cx,deck+.75,cz,min(w,d)*.23,min(w,d)*.37,shade(color("steel"),.92),24);
-        roundedPrism(cx-w*.23,deck+.75,cz-d*.23,w*.46,1.6,d*.46,w*.21,.60,shade(c,1.42));
-      }else if(p.type=="footswitch"){
-        taperedCylinder(cx,deck,cz,min(w,d)*.46,min(w,d)*.35,3.6,shade(color("steel"),.77),32);
-        cylinder(cx,deck+3.7,cz,min(w,d)*.26,3.,shade(color("silver"),.95),28);
-        taperedCylinder(cx,deck+6.6,cz,min(w,d)*.22,min(w,d)*.25,max(5.,p.h-6.),shade(color("silver"),1.03),28);
-        cylinder(cx,deck+p.h+2,cz,min(w,d)*.27,1.0,shade(color("steel"),.94),28);
-      }else if(p.type=="joystick"){
-        roundedPrism(x,deck,z,w,1.4,d,4.,.5,color("dark"));
-        cylinder(cx,deck+1.4,cz,min(w,d)*.30,2.2,color("black"),32);
-        rod({cx,deck+3.0,cz},{cx+3.0,deck+p.h*.83,cz-1.5},2.4,1.8,color("steel"),18);
-        taperedCylinder(cx+3,deck+p.h*.74,cz-1.5,6.6,5.5,6.6,shade(c,1.05),32);
-      }else if(p.type=="ribbon"){
-        roundedPrism(x,deck,z,w,1.0,d,3.,.35,color("black"));
-        roundedPrism(x+3,deck+1.0,z+2,w-6,.45,d-4,2.2,.12,shade(c,.9));
-        roundedPrism(x+w*.5-1,deck+1.45,z+3,2,.15,d-6,.6,.07,color("white"));
-      }else if(p.type=="port"){
-        roundedPrism(x,deck,z,w,1.2,d,2,.5,shade(color("steel"),.75));
-        roundedPrism(x+3,deck+1.1,z+3,w-6,.4,d-6,1,.12,color("black"));
-      }else roundedPrism(x,deck,z,w,p.h,d,1.5,.5,c);
-      cgiControlDetails(p,deck,keyProfile);
+      else roundedPrism(x,deck,z,w,p.h,d,1.5,.5,c);
+
       ++index;
     }
   }
@@ -1121,7 +1729,7 @@ struct Mesh {
     o<<fixed<<setprecision(4);
     double ca=cos(angle),sa=sin(angle);
     for(auto v:vertices){double yy=v.p.y*ca+v.p.z*sa,zz=-v.p.y*sa+v.p.z*ca;
-      o<<"v "<<v.p.x<<' '<<yy<<' '<<zz<<' '<<v.c.x<<' '<<v.c.y<<' '<<v.c.z<<" #mr "<<v.metal<<' '<<v.roughness<<'\n';
+      o<<"v "<<v.p.x<<' '<<yy<<' '<<zz<<' '<<v.c.x<<' '<<v.c.y<<' '<<v.c.z<<" #mr "<<v.metal<<' '<<v.roughness<<' '<<v.surface<<'\n';
     }
     for(size_t i=0;i<vertices.size();i+=3)o<<"f "<<i+1<<' '<<i+2<<' '<<i+3<<'\n';
   }
@@ -1135,6 +1743,9 @@ void svg(const Layout &l,const string &path){
     if(p.type=="body"){
       f<<"<rect x=\"0\" y=\"3\" width=\""<<w<<"\" height=\""<<d<<"\" rx=\"11\" fill=\"#c8d0df\"/>\n";
       f<<"<rect x=\"0\" y=\"0\" width=\""<<w<<"\" height=\""<<d<<"\" rx=\"11\" fill=\""<<c<<"\" stroke=\"#aab6c9\" stroke-width=\"1.2\"/>\n";
+      const string sideStyle=panelStyle(l.spec.panels);
+      if(sideStyle!="matching")for(double px:{0.,w-5.})
+        f<<"<rect x=\""<<px<<"\" y=\"3.5\" width=\"5\" height=\""<<d-7.<<"\" rx=\"1\" fill=\""<<endPanelColor(sideStyle)<<"\"/>\n";
       for(double px:{10.,w-10.})for(double zz:{10.,d-10.})f<<"<circle cx=\""<<px<<"\" cy=\""<<zz<<"\" r=\"1.35\" fill=\"#96a0ae\"/>\n";
     }else if(p.type=="knob"){
       double r=min(ww,dd)*.43;
@@ -1186,9 +1797,22 @@ void json(const Layout &l,const Mesh &mesh,const string &path){
   else if(profile=="weighted"||profile=="hammer"||profile=="hammer-action")profile="weighted";
   else profile="semi-weighted";
   o<<",\"material\":\""<<jsonEscape(l.spec.material)<<"\",\"bodyColor\":\""<<jsonEscape(l.spec.color)<<"\",\"variant\":"<<l.id;
+  o<<",\"brandPosition\":\""<<jsonEscape(l.spec.brandPosition)<<"\"";
+  o<<",\"brand\":\""<<jsonEscape(l.spec.brand)<<"\",\"printedLabels\":"<<(l.spec.printLabels?"true":"false");
+  o<<",\"rearIO\":\""<<jsonEscape(l.spec.rearIO)<<"\"";
+  o<<",\"finish\":\""<<jsonEscape(l.spec.finish)<<"\",\"sidePanels\":\""<<panelStyle(l.spec.panels)<<"\"";
   o<<",\"keyAction\":\""<<jsonEscape(l.spec.keyAction)<<"\",\"keycapProfile\":\""<<profile<<"\"";
   o<<",\"cgi\":{\"cornerRadius\":"<<l.spec.caseRadius
    <<",\"keybedOverhang\":"<<l.spec.keybedOverhang<<"}";
+  if(l.spec.keys){
+    o<<",\"keybed\":{\"exposedWhiteKeyLength\":"<<exposedWhiteKeyLength(l.spec)
+     <<",\"physicalWhiteKeyLength\":"<<keyboardKeyDepth(l.spec)
+     <<",\"recommendedAutoDepth\":"<<max(keyboardProfile(l.spec.keyAction).minimumDepth,keyboardKeyDepth(l.spec)+79.)
+     <<",\"whiteWidth\":"<<WHITE_KEY_WIDTH<<",\"whiteHeight\":"<<WHITE_KEY_HEIGHT
+     <<",\"whitePitch\":"<<WHITE_KEY_PITCH<<",\"exposedBlackKeyLength\":"<<BLACK_KEY_LENGTH
+     <<",\"blackWidth\":"<<BLACK_KEY_WIDTH<<",\"blackRise\":"<<BLACK_KEY_RISE
+     <<",\"trayHeight\":"<<KEYBED_DECK_HEIGHT<<",\"controlDeckHeight\":"<<CONTROL_DECK_HEIGHT<<"}";
+  }
   o<<",\"triangles\":"<<mesh.faceCount<<",\"parts\":[";
   for(size_t i=0;i<l.parts.size();i++){
     if(i)o<<',';

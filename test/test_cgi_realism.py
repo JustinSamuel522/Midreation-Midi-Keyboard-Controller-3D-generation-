@@ -59,7 +59,8 @@ class CGIRealismTests(unittest.TestCase):
 
     def test_web_studio_uses_material_vertex_stride(self):
         html = (ROOT/'studio'/'index.html').read_text()
-        self.assertIn('vertexCount=output.length/11', html)
+        self.assertIn('this.vertexCount=faces.length', html)
+        self.assertIn('new Float32Array(faces.length*12)', html)
         self.assertIn('uFloor', html)
         self.assertIn('aMR', html)
 

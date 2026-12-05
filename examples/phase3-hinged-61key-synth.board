@@ -1,0 +1,10 @@
+# Midreation Phase 3A: opt-in raised synth console
+# Works with the same procedural key geometry as a flat keyboard.
+CONTROLLERTYPE controller=keyboard-synth
+KEYBED keys=61 type=semi-weighted
+STYLE color=bright-red material=aluminum finish=satin panels=walnut synth_panel=hinged panel_angle=30
+KNOBS count=8 zone=top layout=row
+FADERS count=4 zone=left
+BUTTONS regular=6 zone=right
+PADS count=4 zone=right layout=grid
+WHEELS pitch=1 mod=1

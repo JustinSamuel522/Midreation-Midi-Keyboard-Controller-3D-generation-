@@ -1,0 +1,8 @@
+# Phase 3B Modern Workstation: edit in Studio or generate via C++ engine.
+CONTROLLERTYPE controller=keyboard-synth
+KEYBED keys=61 type=semi-weighted
+STYLE color=bright-red material=aluminum finish=satin panels=walnut labels=on brand=MIDREATION synth_panel=flat chassis_style=modern-workstation control_deck_depth=200
+KNOBS count=4 zone=center
+FADERS count=4 zone=center
+PADS count=4 zone=right
+WHEELS pitch=1 mod=1

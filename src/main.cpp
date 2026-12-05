@@ -69,6 +69,16 @@ struct Spec {
   string rearIO="standard";
   string brand="MIDREATION";
   string brandPosition="auto";
+  // MIDREATION_PHASE3_HINGED_SYNTH_V1: alternate keybed control-deck profile.
+  string synthPanel="flat"; double panelAngle=30.0;
+  // MIDREATION_PHASE3_DECK_SIZING_V5: 0=Auto; otherwise usable control space.
+  double controlDeckDepth=0.0;
+  // MIDREATION_PHASE3B_MODERN_WORKSTATION_V1: opt-in sculpted enclosure.
+  string chassisStyle="classic";
+  // MIDREATION_PHASE3B5_ARCHITECTURES_V1
+  string deckElevation="medium";
+  // MIDREATION_PHASE3_COMPLETE_3C
+  string manufacturing="standard";
   bool printLabels=true;
   vector<Group> groups;
   int pitch=0,mod=0;
@@ -120,6 +130,12 @@ Spec parse(const string&path){
         s.panels=get(a,"panels",get(a,"corners",s.panels));s.finish=get(a,"finish",s.finish);s.rearIO=get(a,"rear_io",s.rearIO);
         s.brand=get(a,"brand",s.brand);
         s.brandPosition=get(a,"brand_position",s.brandPosition);
+        s.synthPanel=get(a,"synth_panel",s.synthPanel);
+        s.panelAngle=getDouble(a,"panel_angle",s.panelAngle);
+        s.controlDeckDepth=getDouble(a,"control_deck_depth",s.controlDeckDepth);
+        s.chassisStyle=get(a,"chassis_style",s.chassisStyle);
+        s.deckElevation=get(a,"deck_elevation",s.deckElevation);
+        s.manufacturing=get(a,"manufacturing",s.manufacturing);
         const string labels=get(a,"labels",s.printLabels?"on":"off");
         if(labels!="on"&&labels!="off")throw runtime_error("labels must be on or off");
         s.printLabels=labels=="on";s.tilt=getDouble(a,"tilt",s.tilt);
@@ -201,6 +217,33 @@ Spec parse(const string&path){
   if(s.finish!="matte"&&s.finish!="satin"&&s.finish!="gloss"&&s.finish!="brushed")
     throw runtime_error("Finish must be matte, satin, gloss, or brushed");
   if(s.material=="plastic"&&s.finish=="brushed")throw runtime_error("Brushed finish requires a metal body");
+  if(s.synthPanel!="flat"&&s.synthPanel!="hinged")
+    throw runtime_error("synth_panel must be flat or hinged");
+  if(!isfinite(s.panelAngle)||s.panelAngle<12.||s.panelAngle>65.)
+    throw runtime_error("panel_angle must be 12..65 degrees");
+  if(s.synthPanel=="hinged"&&s.keys==0)
+    throw runtime_error("Hinged synth panel requires a keyboard");
+  // MIDREATION_PHASE3_DECK_RANGE_V5_2: intentionally compact 50–250 mm range.
+  if(!isfinite(s.controlDeckDepth) || (s.controlDeckDepth!=0. &&
+      (s.controlDeckDepth<50. || s.controlDeckDepth>250.)))
+    throw runtime_error("control_deck_depth must be 50..250 mm, or omit it for Auto");
+  if(s.controlDeckDepth>0. && s.keys==0)
+    throw runtime_error("control_deck_depth is available only for keyboards");
+  // MIDREATION_PHASE3B5_ARCHITECTURES_V1
+  if(s.chassisStyle=="minimal-controller")s.chassisStyle="elevated-controller";
+  if(s.chassisStyle!="classic"&&s.chassisStyle!="modern-workstation"&&
+     s.chassisStyle!="vintage-synth"&&s.chassisStyle!="stage-piano"&&
+     s.chassisStyle!="elevated-controller")
+    throw runtime_error("chassis_style must be classic, modern-workstation, vintage-synth, stage-piano or elevated-controller");
+  if(s.deckElevation!="low"&&s.deckElevation!="medium"&&s.deckElevation!="high")
+    throw runtime_error("deck_elevation must be low, medium or high");
+  if(s.chassisStyle!="classic"&&s.synthPanel=="hinged")
+    throw runtime_error("hinged synth_panel is available only with Classic chassis style");
+  if((s.chassisStyle=="modern-workstation"||s.chassisStyle=="vintage-synth"||
+      s.chassisStyle=="stage-piano")&&s.keys==0)
+    throw runtime_error("This chassis style requires a keyboard");
+  if(s.manufacturing!="standard"&&s.manufacturing!="precision")
+    throw runtime_error("manufacturing must be standard or precision");
   if(s.keys<0||s.keys>88)throw runtime_error("Key count must be 0..88");
   if(s.tilt<-20||s.tilt>25)throw runtime_error("Tilt must be from -20 to 25 degrees");
   if(s.caseRadius<2||s.caseRadius>25)throw runtime_error("corner_radius must be 2..25 mm");
@@ -216,10 +259,45 @@ Spec parse(const string&path){
       throw runtime_error("Body width too small for full-size keybed; increase width to at least "+to_string((int)ceil(minWidth))+" mm");
     // Fixed depth remains a real constraint; never silently shorten the keys.
     const double minFit=keyboardKeyDepth(s)+44.;
+    // V5: topLimit()-margin is the front boundary for controls, so their
+    // usable Z span is bodyDepth - physicalKeyDepth - 44 mm.  Explicitly
+    // reserve this clearance instead of treating body depth as panel depth.
+    const double wantedDepth=s.controlDeckDepth>0.
+      ? keyboardKeyDepth(s)+44.+s.controlDeckDepth : 0.;
+    if(s.fixedDepth && s.controlDeckDepth>0. && s.depth+1e-6<wantedDepth)
+      throw runtime_error("BODY depth is too small for control_deck_depth; "
+                          "increase BODY depth or leave BODY depth on Auto");
     if(s.fixedDepth && s.depth<minFit)
       throw runtime_error("Body depth too small for selected keybed; increase depth to at least "+to_string((int)ceil(minFit))+" mm or reduce KEYBED exposed_length");
-    if(!s.fixedDepth)
+    if(!s.fixedDepth){
       s.depth=max(keyboardProfile(s.keyAction).minimumDepth,minFit+35.);
+      // MIDREATION_PHASE3_SPACE_HINGE_V4
+      // Control footprints are measured ALONG the plate, so tilting the
+      // plate does not reduce its usable area. Do not lengthen the entire
+      // chassis as the angle increases: that created the huge rear wedge.
+      // Keep the original auto depth for small keyboard configurations;
+      // dense, multi-family setups receive an ergonomically useful deck.
+      int controlCount=0,controlFamilies=0;
+      bool needsLongDeck=false;
+      for(const Group& g:s.groups)if(g.count>0){
+        controlCount+=g.count;controlFamilies++;
+        if(g.type=="fader"||g.type=="pad"||g.type=="display"||
+           g.type=="xypad"||g.type=="ribbon")needsLongDeck=true;
+      }
+      double deckTarget=0.;
+      if(controlCount>=22 && controlFamilies>=2)deckTarget=175.;
+      else if(controlCount>=14 && controlFamilies>=2)deckTarget=155.;
+      else if(controlCount>=8 && needsLongDeck)deckTarget=135.;
+      // MIDREATION_PHASE3_DECK_SIZING_V5
+      // A user-selected deck overrides ONLY the automatic V4 deck target;
+      // it never shortens the selected key-action minimum body depth.
+      // Auto retains the exact V4 algorithm, including its dense-layout rule.
+      if(s.controlDeckDepth>0.)
+        s.depth=max(s.depth,ceil(wantedDepth));
+      else if(deckTarget>0.)
+        s.depth=max(s.depth,keyboardKeyDepth(s)+20.+deckTarget);
+      // Explicit BODY depth is still authoritative; no angle-based growth.
+    }
   }else if(!s.fixedDepth)s.depth=(s.kind.find("foot")!=string::npos?200.:260.);
   return s;
 }
@@ -827,7 +905,125 @@ struct Mesh {
   // Keyboard instruments use a raised *rear* control housing and a physically
   // distinct keybed tray. Both are constructed as meshes; this is not a shader trick.
   // Independent mirrored cheek plates; neither depends on wheel count.
+  // MIDREATION_PHASE3B_REAL_PROFILES_V4
+  // MIDREATION_PHASE3B5_ARCHITECTURES_V1
+  // Exterior cheeks are extrusions of genuinely different side silhouettes.
+  // They occupy the outermost 4.2 mm in X; no controls or lettering are placed there.
+  // Classic retains its original end-panel implementation verbatim. Modern now gets a fully sculpted, tapered MX88-inspired side/back cheek.
+  // MIDREATION_PHASE3B6_REFINEMENTS_V1
+  // Each non-Classic profile is a true closed end extrusion. No material
+  // is ever placed over controls or keyboard keycaps.
   void renderEndPanels(const Layout& l,const Part& p,double deck){
+    const string& family=l.spec.chassisStyle;
+    if(family=="modern-workstation"||family=="vintage-synth"||
+       family=="stage-piano"||family=="elevated-controller"){
+      const string panel=panelStyle(l.spec.panels);
+      const auto surface=panel=="matching"?chassisStyle(l.spec):endPanelStyle(panel);
+      const Vec3 tint=panel=="matching"?color(p.color):color(endPanelColor(panel));
+      const double oldM=currentMetal,oldR=currentRoughness,oldS=currentSurface;
+      currentMetal=surface.metal;currentRoughness=surface.rough;currentSurface=surface.kind;
+      const double x=p.x,z=p.z,w=p.w,d=p.d;
+      const double thick=family=="modern-workstation"?7.5:4.2;
+      if(w>=90.0&&d>=130.0){
+        const double back=z+3.5,front=z+d-3.5;
+        double keyBack=1e100;
+        for(const Part& q:l.parts)if(q.type=="white_key")keyBack=min(keyBack,q.z);
+        const double pivot=keyBack<1e90?keyBack-10.0:z+d-10.0;
+        const double endH=l.spec.keys?22.0:max(9.,deck*.52);
+        vector<pair<double,double>> cross;
+        if(family=="modern-workstation"){
+          // MIDREATION_PHASE3B7_WORKSTATION_STAGE_V1
+          // MX88-like projecting rear: the upper rear casing protrudes
+          // toward the back relative to its inset lower support. Unlike a
+          // rounded Stage case, it has a pronounced undercut / shoulder.
+          // Keep all points inside the original body footprint.
+          const double a=3.0*PI/180.;
+          const double rearRoof=deck+max(0.,pivot-(z+23.))*sin(a)+.20;
+          cross={{z+15.5,1.0},{z+15.5,38.5},
+                 {z+7.0,40.5},{z+1.0,45.0},
+                 {z+1.0,rearRoof-14.0}};
+          // Actual rolled overhang: 22 mm of rearward projection compared
+          // with the control deck's beginning at Z+23, NOT a tiny trim.
+          for(int i=1;i<=24;++i){
+            const double t=(PI*.5)*i/24.;
+            cross.push_back({z+1.0+22.0*(1.0-cos(t)),
+                             rearRoof-14.0+14.0*sin(t)});
+          }
+          for(int i=1;i<=6;++i){
+            const double zz=z+23.0+(pivot-(z+23.0))*i/6.;
+            cross.push_back({zz,deck+max(0.,pivot-zz)*sin(a)+.20});
+          }
+          cross.push_back({min(front-35.,pivot+13.),max(endH+15.,deck*.79)});
+          cross.push_back({front-23.,endH+9.});
+          cross.push_back({front-13.,endH+5.});
+          cross.push_back({front-6.,endH+1.});
+          cross.push_back({front,endH-4.});
+          cross.push_back({front,1.});
+        }else if(family=="vintage-synth"){
+          // Top of the actual CHEEK samples the identical curved roof rise.
+          // The former tall 14-degree straight side wall is gone.
+          cross={{back,1.},{back,deck+vintageRise(l)+2.2}};
+          const double zr=vintageRearZ(l),zf=max(zr+1.0,pivot);
+          for(int i=0;i<=24;++i){
+            const double zz=zr+(zf-zr)*i/24.0;
+            cross.push_back({zz,deck+vintageLiftAt(l,zz)+2.2});
+          }
+          cross.push_back({min(front-32.,pivot+12.),max(endH+14.,deck*.77)});
+          cross.push_back({front-23.,endH+9.});
+          cross.push_back({front-13.,endH+4.});
+          cross.push_back({front-5.,endH});
+          cross.push_back({front,endH-4.});
+          cross.push_back({front,1.});
+        }else if(family=="stage-piano"){
+          // MIDREATION_STAGE_PIANO_CONVEX_EDGES_V3
+          // Convex rear (not inverted). Same profile as the full-width shell.
+          // MIDREATION_STAGE_PIANO_UPPER_FRONT_V7: the lower keybed cheek returns
+          // to a NORMAL full-length profile. Only the actual upper shell rolls.
+          const double rearR=11.0;
+          const double stageRear=z+0.8;
+          cross={{stageRear,1.0},{stageRear,deck-rearR}};
+          for(int i=1;i<=32;++i){
+            const double t=(PI*.5)*i/32.0;
+            cross.push_back({stageRear+rearR*(1.0-cos(t)),
+                             deck-rearR+rearR*sin(t)});
+          }
+          cross.push_back({z+d*.48,deck});
+          cross.push_back({min(front-52.,pivot+10.),max(endH+13.,deck*.70)});
+          cross.push_back({front-40.,endH+4.});
+          cross.push_back({front-16.,endH+2.});
+          cross.push_back({front,endH});
+          cross.push_back({front,1.});
+        }else{
+          const double up=styleElevation(l);
+          if(!l.spec.keys){
+            cross={{back,1.},{back,deck+up+2.5},
+                   {front,deck+up+2.5},{front,1.}};
+          }else{
+            cross={{back,1.},{back,deck+up+2.5},
+                   {z+10.,deck+up+2.5},{pivot,deck+up+2.5},
+                   {min(front,pivot+23.),deck*.54},
+                   {front,endH},{front,1.}};
+          }
+        }
+        auto extrude=[&](double px){
+          auto at=[&](size_t i,double xx)->Vec3{
+            return {xx,cross[i].second,cross[i].first};
+          };
+          for(size_t i=1;i+1<cross.size();++i){
+            tri(at(0,px),at(i,px),at(i+1,px),shade(tint,.93));
+            tri(at(0,px+thick),at(i+1,px+thick),at(i,px+thick),tint);
+          }
+          for(size_t i=0;i<cross.size();++i){
+            const size_t j=(i+1)%cross.size();
+            quad(at(i,px),at(j,px),at(j,px+thick),at(i,px+thick),shade(tint,.80));
+          }
+        };
+        extrude(x+.55);extrude(x+w-thick-.55);
+      }
+      currentMetal=oldM;currentRoughness=oldR;currentSurface=oldS;
+      return;
+    }
+    // Classic: retain the original end panel geometry verbatim.
     const string style=panelStyle(l.spec.panels);
     if(style=="matching")return;
     const double x=p.x,z=p.z,w=p.w,d=p.d;
@@ -836,8 +1032,6 @@ struct Mesh {
     currentMetal=surface.metal;currentRoughness=surface.rough;currentSurface=surface.kind;
     const Vec3 tint=color(endPanelColor(style));
     const double panelWidth=5.0;
-    // Both plates stay inside the body footprint and outside the wheel wells.
-    // Straight longitudinal sides with rounded front/rear corners.
     for(double px:{x,x+w-panelWidth}){
       roundedPrism(px,1.0,z+3.5,panelWidth,deck-2.0,d-7.0,1.25,.72,tint);
     }
@@ -1072,7 +1266,8 @@ struct Mesh {
     currentMetal=oldM;currentRoughness=oldR;currentSurface=oldS;
     // Rebuild the inset rear wall above and below the service panel, so
     // moving the aperture does not leave a gap in the lower enclosure.
-    const double wallBottom=1.5,wallTop=keyboard?deck-1.5:deck-3.9;
+    const double wallBottom=1.5,wallTop=keyboard?
+        (l.spec.chassisStyle=="stage-piano"?deck-11.0:deck-1.5):deck-3.9; // MIDREATION_STAGE_PIANO_CONVEX_EDGES_V3
     const double wallLeft=x+edge,wallRight=x+w-edge;
     auto wall=[&](double ax,double ay,double aw,double ah){
       if(aw>1e-6&&ah>1e-6)cube(ax,ay,face,aw,ah,3.0-.35,shade(paint,.82));
@@ -1174,6 +1369,66 @@ struct Mesh {
     }
     currentMetal=oldM;currentRoughness=oldR;currentSurface=oldS;
   }
+  // MIDREATION_STAGE_PIANO_VERTICAL_FRONT_V8
+  // An actual Y/Z round-over. The top bends DOWN into the front wall.
+  // X never changes with the curve, so it cannot accidentally turn the
+  // left-side wall into the front or shrink a wheel-pod corner in plan view.
+  void stagePianoTopFrontRoll(double x,double y,double z,double w,double h,
+                             double d,double desiredR,Vec3 paint){
+    if(w<=0.0||h<=0.0||d<=0.0)return;
+    const double r=max(0.0,min({desiredR,d*.82,h-1.2}));
+    if(r<.8){cube(x,y,z,w,h,d,paint);return;}
+    const double tangent=z+d-r,shoulder=y+h-r;
+    const Vec3 top=shade(paint,1.035),wall=shade(paint,.78);
+    // The flat portion retains the original mounting plane.
+    if(tangent-z>.5)
+      roundedPrism(x,y,z,w,h,tangent-z,1.2,.30,paint);
+    // A CLOSED structural core beneath the curved top, not a hollow surface.
+    cube(x,y,tangent,w,h-r,r,wall);
+    for(int i=0;i<48;++i){
+      const double a=(PI*.5)*i/48.0,b=(PI*.5)*(i+1)/48.0;
+      auto at=[&](double t,double xx)->Vec3{
+        return {xx,shoulder+r*cos(t),tangent+r*sin(t)};
+      };
+      const Vec3 al=at(a,x),ar=at(a,x+w),bl=at(b,x),br=at(b,x+w);
+      quad(al,ar,br,bl,top);
+      // Side faces are sealed all the way down to the structural core.
+      quad({x,shoulder,al.z},al,bl,{x,shoulder,bl.z},wall);
+      quad({x+w,shoulder,al.z},{x+w,shoulder,bl.z},br,ar,wall);
+    }
+  }
+
+  // MIDREATION_STAGE_PIANO_RIGHT_CHEEK_V9
+  // The keybed end cheek remains full height where it supports the rear
+  // control housing, then drops smoothly into the lower case before the
+  // curved Stage Piano front nose. This stops the narrow upright tab from
+  // piercing the roll-over. The rear Stage shell and wheel apertures stay put.
+  void stagePianoTaperKeybedCheek(double x,double y,double z,double w,
+                                 double h,double d,Vec3 paint){
+    if(w<=0.0||h<=0.0||d<=0.0)return;
+    const double nose=min(d*.40,52.0);
+    const double straight=d-nose;
+    if(straight>0.1)
+      roundedPrism(x,y,z,w,h,straight,2.0,1.0,paint);
+    const double tipHeight=min(2.5,max(1.0,h*.12));
+    const int divisions=32;
+    auto topY=[&](double t)->double{
+      // Cosine ease removes the sudden step of a rectangular end cap.
+      return y+tipHeight+(h-tipHeight)*.5*(1.0+cos(PI*t));
+    };
+    for(int i=0;i<divisions;++i){
+      const double t0=double(i)/divisions,t1=double(i+1)/divisions;
+      const double z0=z+straight+nose*t0,z1=z+straight+nose*t1;
+      const double a=topY(t0),b=topY(t1);
+      quad({x,a,z0},{x+w,a,z0},{x+w,b,z1},{x,b,z1},shade(paint,1.03));
+      quad({x,y,z0},{x,a,z0},{x,b,z1},{x,y,z1},shade(paint,.85));
+      quad({x+w,y,z0},{x+w,y,z1},{x+w,b,z1},{x+w,a,z0},shade(paint,.76));
+    }
+    // Close the short forward tip at the low keybed-tray height.
+    quad({x,y,z+d},{x+w,y,z+d},
+         {x+w,y+tipHeight,z+d},{x,y+tipHeight,z+d},shade(paint,.78));
+  }
+
   void renderChassis(const Layout &l,const Part &p,Vec3 c,double deck){
     const double x=p.x,z=p.z,w=p.w,d=p.d;
     const Vec3 side=shade(c,.71);
@@ -1208,7 +1463,12 @@ struct Mesh {
       const double lowShellTop=18.7;
       // Lower case is continuous, but does not fill the height below the rear
       // control panel. The keys are mounted a few millimeters above a dark tray.
-      roundedPrism(x+shellInset,0,z+rearInset,w-2*shellInset,lowShellTop,d-rearInset,l.spec.caseRadius,2.6,shade(c,.74));
+      // MIDREATION_STAGE_PIANO_CONVEX_EDGES_V3
+      // MIDREATION_STAGE_PIANO_UPPER_FRONT_V7: restore the original lower outer shell.
+      roundedPrism(x+shellInset,0,z+rearInset,w-2*shellInset,
+                     lowShellTop,d-rearInset,l.spec.caseRadius,2.6,
+                     shade(c,.74));
+
       const double trayM=currentMetal,trayR=currentRoughness,trayS=currentSurface;
       currentMetal=0.;currentRoughness=.90;currentSurface=5.;
       roundedPrism(keyLeft-4.5,lowShellTop-1.1,keyBack-3.6,
@@ -1217,16 +1477,37 @@ struct Mesh {
       currentMetal=trayM;currentRoughness=trayR;currentSurface=trayS;
       // Upper control platform: only occupies space *behind* the keys. Its
       // upper surface and all encoders/faders share CONTROL_DECK_HEIGHT.
-      const double panelFront=keyBack-7.0;
+      // MIDREATION_PHASE3_CLOSED_HINGE_V3: the moving-panel base stops
+      // at the hinge line rather than projecting into the keybed.
+      const double panelFront=(l.spec.synthPanel=="hinged")?keyBack-11.0:keyBack-7.0;
       // Leave the same rear cavity behind the raised connector bank as
       // behind the lower shell, without moving the front edge of the deck.
       const double rearPanelStart=z+max(1.8,rearInset);
       const double panelDepth=panelFront-rearPanelStart;
+      // MIDREATION_STAGE_PIANO_CLOSED_EDGES_V2
+      // MIDREATION_STAGE_PIANO_MOUNTING_SIDES_V4: flat mounting platform begins BEFORE any control; no rear overhang.
+      const double stageRearRoll=l.spec.chassisStyle=="stage-piano"?8.0:0.0;
+      // MIDREATION_STAGE_PIANO_JOIN_NOSE_V6: extend the structural panel to the KEYBED, not short of it.
+    const double stageEdgeRoom=0.0;
       if(panelDepth>2.0){
-        roundedPrism(x+1.8,lowShellTop-1.1,rearPanelStart,w-3.6,
-                     deck-(lowShellTop-1.1),panelDepth,10.0,2.0,shade(c,1.10));
-        roundedPrism(x+3.8,deck-.9,z+3.8,w-7.6,.9,max(1.0,panelFront-(z+1.8)-3.2),
+        roundedPrism(x+1.8,lowShellTop-1.1,rearPanelStart+stageRearRoll,w-3.6,
+                     deck-(lowShellTop-1.1),max(1.0,panelDepth-stageRearRoll-stageEdgeRoom),
+                     // MIDREATION_STAGE_PIANO_VERTICAL_FRONT_V8: retain the Classic flat centre join; no X/Z roll.
+                     10.0,2.0,shade(c,1.10));
+        roundedPrism(x+3.8,deck-.9,z+3.8+stageRearRoll,w-7.6,.9,max(1.0,panelFront-(z+1.8)-3.2-stageRearRoll-stageEdgeRoom),
+                     // MIDREATION_STAGE_PIANO_VERTICAL_FRONT_V8: the flat centre skin remains connected.
                      8.5,.27,shade(c,1.07));
+      }
+      // MIDREATION_STAGE_PIANO_MOUNTING_SIDES_V4: flat mounting land.
+      // The bevel retreats at the rear; this flat structural skin supports
+      // the rear control row and all printed ink at the actual 58-mm plane.
+      // The 9.5-mm side setbacks preserve the exposed exterior curves.
+      if(l.spec.chassisStyle=="stage-piano"){
+        const double landRear=z+11.8;
+        const double landFront=panelFront-2.5;
+        if(landFront>landRear+1.0&&w>25.0)
+          cube(x+9.5,deck-1.4,landRear,w-19.0,1.4,
+               landFront-landRear,shade(c,1.12));
       }
       // MIDREATION_FLUSH_WHEEL_POD_V3
       // Flush left-hand side housing: same 45-mm mounting plane as rear controls.
@@ -1235,7 +1516,9 @@ struct Mesh {
       {
         const double podX=x+1.8;
         const double podRight=keyLeft-3.3;  // joins raised inner keybed cheek
+        // Stage: the ORIGINAL square wheel-pod front may not mask the curved stage edge.
         const double podStart=max(z+1.8,panelFront-5.5);
+        // Stage wheel housing stops at the start of the lower exterior nose.
         const double podEnd=min(z+d-4.5,keyFront+6.0);
         const double lowerY=lowShellTop-1.1;
         const double recessY=deck-16.0; // true well floor below the wheel arc
@@ -1259,8 +1542,18 @@ struct Mesh {
 
           // Partition a planar deck along hole edges; skip cells inside wells.
           // No CSG library is required and the top is exactly deck-high.
+                    // MIDREATION_STAGE_PIANO_UPPER_FRONT_V7: curve the existing left wheel-pod top, not
+          // a second decorative shell; the lower structural core stays intact.
+          // MIDREATION_STAGE_PIANO_VERTICAL_FRONT_V8: protect the existing wheel openings. Only the
+          // empty forward nose receives a vertical Y/Z top-to-front roll.
+          double lastWellZ=podStart;
+          for(const Rect& r:wells)lastWellZ=max(lastWellZ,r.z+r.d);
+          const double stagePodRoll=l.spec.chassisStyle=="stage-piano"?
+            max(0.0,min({13.0,deck-recessY-1.5,podEnd-lastWellZ-3.0})):0.0;
+          const double stagePodCurveStart=podEnd-stagePodRoll;
           vector<double> xs{podX,podRight},zs{podStart,podEnd};
-          for(const Rect &r:wells){
+          if(stagePodRoll>.8)zs.push_back(stagePodCurveStart);
+        for(const Rect &r:wells){
             xs.push_back(r.x);xs.push_back(r.x+r.w);
             zs.push_back(r.z);zs.push_back(r.z+r.d);
           }
@@ -1279,13 +1572,25 @@ struct Mesh {
               for(const Rect &r:wells)
                 if(mx>r.x && mx<r.x+r.w && mz>r.z && mz<r.z+r.d)
                   {opening=true;break;}
-              if(!opening)cube(ax,recessY,az,bx-ax,deck-recessY,bz-az,
-                               shade(c,1.07));
+                            if(!opening && !(stagePodRoll>.8 &&
+                   az>=stagePodCurveStart-0.001))
+                cube(ax,recessY,az,bx-ax,deck-recessY,bz-az,
+                     shade(c,1.07));
             }
           }
+                    // MIDREATION_STAGE_PIANO_VERTICAL_FRONT_V8: the roof rolls from TOP to FRONT; the
+          // existing side-to-front plan-view rounding is intentionally gone.
+          if(stagePodRoll>.8)
+            stagePianoTopFrontRoll(podX,recessY,stagePodCurveStart,
+                                   podRight-podX,deck-recessY,stagePodRoll,
+                                   stagePodRoll,shade(c,1.07));
           // Narrow satin front edge, continuously cast with the left housing.
-          roundedPrism(podX+1.1,deck-1.05,podEnd-2.3,
-                       podRight-podX-2.2,1.05,1.6,.7,.25,shade(c,.91));
+                    // Stage trim follows the shortened, curved front edge.
+          // Terminate satin trim BEFORE the curved top-to-front roll.
+          roundedPrism(podX+1.1,deck-1.05,
+                       podEnd-(stagePodRoll>.8?stagePodRoll:0.0)-2.3,
+                       podRight-podX-2.2,1.05,1.6,.7,.25,
+                       shade(c,.91));
         }
       }
       // Rear keybed cover: the lip extends ~15 mm over the backs of the black
@@ -1300,27 +1605,42 @@ struct Mesh {
       // Their x/z footprints stay outside the playable key rectangles.
       roundedPrism(keyLeft-9.5,lowShellTop-1.0,keyBack-1.5,6.2,
                    deck-lowShellTop-3.2,keyD+6.5,2.0,1.0,side);
-      roundedPrism(keyRight+3.3,lowShellTop-1.0,keyBack-1.5,6.2,
-                   deck-lowShellTop-3.2,keyD+6.5,2.0,1.0,side);
+      // MIDREATION_STAGE_PIANO_RIGHT_CHEEK_V9: the former full-height
+      // keybed cheek poked through the new convex top-to-front roll.
+      // Only Stage tapers its forward end; other styles keep this exact prism.
+      if(l.spec.chassisStyle=="stage-piano")
+        stagePianoTaperKeybedCheek(keyRight+3.3,lowShellTop-1.0,keyBack-1.5,
+                                   6.2,deck-lowShellTop-3.2,keyD+6.5,side);
+      else
+        roundedPrism(keyRight+3.3,lowShellTop-1.0,keyBack-1.5,6.2,
+                     deck-lowShellTop-3.2,keyD+6.5,2.0,1.0,side);
       // Complete the outer keyboard end cheeks so their rear ends
       // overlap the raised deck. This closes the seam at the keybed sides.
+      // Stage: match the right-side join to the exposed front roll as well.
       const double jointStart=panelFront-3.7;
+      // Stage right side join also stops before the exterior nose.
       const double jointEnd=min(z+d-4.8,keyFront+6.5);
       const double jointDepth=jointEnd-jointStart;
       if(jointDepth>2.0){
         const double rightStart=keyRight+3.1;
         const double rightWidth=x+w-1.8-rightStart;
         if(rightWidth>1.5)
-          roundedPrism(rightStart,lowShellTop-1.2,jointStart,
-                       rightWidth,deck-(lowShellTop-1.2),jointDepth,
-                       2.0,.65,side);
+          if(l.spec.chassisStyle=="stage-piano"){
+            // MIDREATION_STAGE_PIANO_VERTICAL_FRONT_V8: actual top-to-front roll on right outer end.
+            stagePianoTopFrontRoll(rightStart,lowShellTop-1.2,jointStart,
+                                   rightWidth,deck-(lowShellTop-1.2),jointDepth,
+                                   19.0,side);
+          }else
+            roundedPrism(rightStart,lowShellTop-1.2,jointStart,
+                         rightWidth,deck-(lowShellTop-1.2),jointDepth,
+                         2.0,.65,side);
       }
       roundedPrism(x+6.5,4.7,z+d-8.4,w-13,14.9,5.3,1.6,1.0,shade(c,.58));
       roundedPrism(x+8.2,19.5,z+d-6.4,w-16.4,.7,1.9,.5,.18,
                    shade(color("black"),.70));
       // A narrow rear top seam and a few recessed fasteners emphasize the
       // join between the raised control housing and the lower keybed shell.
-      if(panelDepth>22.0){
+      if(panelDepth>22.0 && l.spec.chassisStyle!="stage-piano"){
         roundedPrism(x+8.0,deck+.04,z+6,w-16,.16,1.15,.4,.05,shade(c,.63));
         for(double px:{x+10,x+w-10}){
           cylinder(px,deck+.02,z+10,1.7,.32,color("steel"),16);
@@ -1645,6 +1965,469 @@ struct Mesh {
     return true;
   }
 
+  // MIDREATION_PHASE3_HINGED_SYNTH_V1
+  // Rotate a newly emitted geometry range around the horizontal front hinge.
+  // Negative Z is the rear of the instrument: lifting the rear gives +Y.
+  void inclinePanelMesh(size_t first,double pivotZ,double deck,double degrees,
+                        double lift=0.){
+    if(first>=vertices.size())return;
+    const double a=degrees*PI/180.,co=cos(a),si=sin(a);
+    for(size_t i=first;i<vertices.size();++i){
+      Vertex &v=vertices[i];
+      const double yy=v.p.y+lift-deck,zz=v.p.z-pivotZ;
+      v.p.y=deck+yy*co-zz*si;
+      v.p.z=pivotZ+yy*si+zz*co;
+      const double ny=v.n.y,nz=v.n.z;
+      v.n.y=ny*co-nz*si;
+      v.n.z=ny*si+nz*co;
+    }
+  }
+  // Physically constructed fold-up control plate with two side supports and
+  // a full-width hinge barrel. This intentionally leaves the original, solid
+  // rear chassis beneath as a base; this is not an animated mechanism.
+  // MIDREATION_PHASE3B_MODERN_WORKSTATION_V1
+  // MIDREATION_PHASE3B_SURFACE_PROTECTION_V4
+  // Chassis styling must never intrude upon the editable control plane.
+  // This feature changes *only* low, external enclosure geometry. Critically,
+  // no Modern-specific triangles are added on the 58-mm control deck, so logo
+  // ink, faders, knobs, pads, displays and buttons remain exactly as Classic.
+  // The already-generated original panel / hinged panel stays untouched.
+  void renderModernWorkstation(const Layout& l,const Part& body,double deck){
+    if(l.spec.chassisStyle!="modern-workstation" || !l.spec.keys)return;
+    (void)deck; // outer-shell accents deliberately do not reach deck height
+    const double x=body.x,z=body.z,w=body.w,d=body.d;
+    if(w<90. || d<145.)return;
+    double keyBack=1e100,keyFront=-1e100;
+    for(const Part& k:l.parts)if(k.type=="white_key"){
+      keyBack=min(keyBack,k.z);
+      keyFront=max(keyFront,k.z+k.d);
+    }
+    if(keyBack>=keyFront)return;
+    const Vec3 paint=color(body.color);
+    const Vec3 dark=shade(color("black"),.69);
+    const Vec3 bright=shade(color("steel"),.76);
+    const double oldM=currentMetal,oldR=currentRoughness,oldS=currentSurface;
+
+    // Sculpted front fascia, entirely AHEAD of the physical keycap fronts.
+    // Height stays below 26 mm, well beneath the keyboard control plane.
+    // All additional Modern geometry remains within the existing body size.
+    const double front=z+d,left=x+12.0,right=x+w-12.0;
+    currentMetal=.60;currentRoughness=.31;
+    quad({left,6.7,front-.35},{right,6.7,front-.35},
+         {right,19.2,front-7.7},{left,19.2,front-7.7},shade(paint,.83));
+    roundedPrism(left,18.73,front-10.4,right-left,6.2,7.35,2.4,1.50,
+                 shade(paint,.90));
+    currentMetal=.18;currentRoughness=.61;
+    roundedPrism(left,24.72,front-9.55,right-left,.38,1.24,.35,.10,dark);
+    currentMetal=.76;currentRoughness=.28;
+    roundedPrism(left,25.00,front-8.4,right-left,.55,1.35,.40,.16,bright);
+
+    // Low side shoulders next to the keybed, not on the control surface.
+    // This preserves the original flagship profile without covering controls.
+    const double shoulderStart=keyBack+19.0;
+    const double shoulderEnd=min(front-16.0,keyFront+1.0);
+    if(shoulderEnd-shoulderStart>20.){
+      for(double sx:{x+6.4,x+w-10.7}){
+        currentMetal=.39;currentRoughness=.36;
+        roundedPrism(sx,19.35,shoulderStart,4.3,5.3,
+                     shoulderEnd-shoulderStart,1.7,1.15,shade(paint,.91));
+        currentMetal=.72;currentRoughness=.29;
+        roundedPrism(sx+.75,24.25,shoulderStart+5.,2.8,.43,
+                     shoulderEnd-shoulderStart-10.,.75,.14,shade(bright,.69));
+      }
+    }
+
+    // NO cosmetic perimeter rails, cross-bars, or raised framing on the deck.
+    // Splitting such rails around footprints is insufficient at shallow
+    // camera angles and still obscures nearby printing. Remove them entirely.
+    // Hinge mechanics, actual controls and branding are never transformed here.
+    currentMetal=oldM;currentRoughness=oldR;currentSurface=oldS;
+  }
+
+  // MIDREATION_PHASE3_COMPLETE_3B
+  // MIDREATION_PHASE3B_DISTINCT_EXTERIORS_V2
+  // Contrasting side-cheek and front-wall cladding makes each Phase 3B
+  // silhouette immediately distinguishable without ever changing the original
+  // chassis, the movable panel, keybed, wheels, controls or the silkscreen.
+  // No new mesh reaches the 58-mm keyboard deck or 30-mm board deck.
+  // All original OBJ vertices must remain unchanged, in the same order.
+  // MIDREATION_PHASE3_COMPLETE_3B
+  // MIDREATION_PHASE3B_DISTINCT_EXTERIORS_V2
+  // MIDREATION_PHASE3B_REAL_PROFILES_V4
+  // The underlying keyboard geometry, controls, branding and wheels are
+  // untouched. Shaped left and right end panels are built separately by
+  // renderEndPanels; this method completes the corresponding FRONT FASCIA.
+  // MIDREATION_PHASE3_COMPLETE_3B
+  // MIDREATION_PHASE3B_DISTINCT_EXTERIORS_V2
+  // MIDREATION_PHASE3B_VINTAGE_MATCHED_TRIM_V3
+  // MIDREATION_PHASE3B_REAL_PROFILES_V4
+  // MIDREATION_PHASE3B5_ARCHITECTURES_V1
+  // Keep fascia work entirely on the OUTER shell. Never put trim on the controls.
+  // MIDREATION_PHASE3B6_REFINEMENTS_V1
+  void renderPhase3BStyles(const Layout& l,const Part& body,double deck){
+    const string& family=l.spec.chassisStyle;
+    if(family!="vintage-synth"&&family!="stage-piano"&&
+       family!="elevated-controller")return;
+    const double x=body.x,z=body.z,w=body.w,d=body.d;
+    if(w<90.||d<130.)return;
+    const Vec3 paint=color(body.color);
+    const double oldM=currentMetal,oldR=currentRoughness,oldS=currentSurface;
+    if(family=="vintage-synth"){
+      if(!l.spec.keys)return;
+      // Preserve the user's matched wood/metal front inlay; no extra tabs.
+      const string panel=panelStyle(l.spec.panels);
+      const auto fin=panel=="matching"?chassisStyle(l.spec):endPanelStyle(panel);
+      const Vec3 inlay=panel=="matching"?shade(paint,1.18):color(endPanelColor(panel));
+      currentMetal=.18;currentRoughness=.73;currentSurface=0.;
+      cube(x+16.,4.7,z+d-.12,w-32.,21.,.28,shade(color("black"),.86));
+      currentMetal=fin.metal;currentRoughness=fin.rough;currentSurface=fin.kind;
+      roundedPrism(x+29.,16.,z+d+.20,w-58.,1.65,.40,.16,.12,inlay);
+    }else if(family=="stage-piano"){
+      // MIDREATION_STAGE_PIANO_CONVEX_EDGES_V3
+      // Convex, solid, end-capped rear radius; no floating fin or square rear bar.
+      // Printed logos and controls stay at exactly their existing deck height.
+      currentMetal=.24;currentRoughness=.46;currentSurface=0.;
+      const Vec3 finish=shade(paint,.91);
+      const Vec3 wall=shade(paint,.80);
+      const double left=x+1.0,right=x+w-1.0;
+      // MIDREATION_STAGE_PIANO_MOUNTING_SIDES_V4 — rear roll is clear of the unchanged control layout.
+      const double rearZ=z+0.8,rearR=11.0;
+      const double level=deck-rearR;
+      const double shellBase=17.6;
+      // Solid fill from rear to the flat top at z+17.5.
+      cube(left,shellBase,rearZ,right-left,
+           level-shellBase,rearR,wall);
+      for(int i=0;i<36;++i){
+        const double a=(PI*.5)*i/36.,b=(PI*.5)*(i+1)/36.;
+        auto curve=[&](double t,double xx)->Vec3{
+          return {xx,level+rearR*sin(t),
+                  rearZ+rearR*(1.0-cos(t))};
+        };
+        const double za=rearZ+rearR*(1.0-cos(a));
+        const double zb=rearZ+rearR*(1.0-cos(b));
+        quad(curve(a,left),curve(b,left),curve(b,right),curve(a,right),finish);
+        // Fill both side triangles down to the continuous core.
+        quad({left,level,za},curve(a,left),curve(b,left),
+             {left,level,zb},wall);
+        quad({right,level,za},{right,level,zb},curve(b,right),
+             curve(a,right),wall);
+      }
+      // MIDREATION_STAGE_PIANO_JOIN_NOSE_V6: do not roll the join between controls and keys.
+      // The upper panel meets the classic keybed cover on a full flat land.
+      // Visible rounding belongs to the outer NOSE, not this junction.
+      // No separate low nose overlay. The lower shell in renderChassis
+      // now has the REAL matching convex profile, with solid end caps.
+    }else{
+      // Elevated Controller obtains closed side and rear supports below;
+      // keep this front reveal small and below the control plane.
+      currentMetal=.33;currentRoughness=.51;currentSurface=0.;
+      roundedPrism(x+8.,5.,z+d-3.5,w-16.,2.8,1.5,.65,.55,
+                   shade(paint,.75));
+    }
+    currentMetal=oldM;currentRoughness=oldR;currentSurface=oldS;
+  }
+
+
+  // MIDREATION_PHASE3_COMPLETE_3C
+  // Front-wall captive fasteners and subtle low seams, below controls and keys.
+  void renderPhase3CManufacture(const Layout& l,const Part& body,double deck){
+    if(l.spec.manufacturing!="precision")return;
+    (void)deck;
+    const double x=body.x,z=body.z,w=body.w,d=body.d;
+    if(w<110.||d<130.)return;
+    const Vec3 screw=shade(color("silver"),.73);
+    const Vec3 groove=shade(color("black"),.65);
+    const double oldM=currentMetal,oldR=currentRoughness,oldS=currentSurface;
+    const double fy=z+d-.12;
+    // Physically separated machined screw surrounds on the front casing.
+    for(double cx:{x+19.0,x+w-19.0}){
+      currentMetal=.82;currentRoughness=.27;currentSurface=0.;
+      rearRing(cx,10.2,fy,1.20,2.30,screw,32);
+      // Small engraved cross recess in the captive fastener head.
+      currentMetal=.11;currentRoughness=.68;
+      cube(cx-.95,10.05,fy+.025,1.9,.28,.10,groove);
+      cube(cx-.14,9.25,fy+.025,.28,1.9,.10,groove);
+    }
+    currentMetal=.37;currentRoughness=.44;currentSurface=0.;
+    roundedPrism(x+25.,5.5,fy-1.35,w-50.,.45,.85,.22,.12,
+                 shade(color(body.color),.56));
+    currentMetal=oldM;currentRoughness=oldR;currentSurface=oldS;
+  }
+
+  // MIDREATION_PHASE3B5_ARCHITECTURES_V1
+  // These are fixed architectural deck profiles, NOT the Classic hinge.
+  // Shared by roof, physical control meshes, and printed ink so they never
+  // separate or intersect when the user chooses a different family.
+  double styleElevation(const Layout& l)const{
+    if(l.spec.chassisStyle!="elevated-controller")return 0.;
+    if(l.spec.deckElevation=="low")return 12.;
+    if(l.spec.deckElevation=="high")return 40.;
+    return 24.; // medium
+  }
+  // MIDREATION_PHASE3B6_REFINEMENTS_V1
+  // A modest, eased rear rise. The same profile is used for the roof,
+  // cheek tops, controls and printed ink. Z grows towards the keys.
+  double vintageRearZ(const Layout& l)const{
+    for(const Part& p:l.parts)if(p.type=="body")return p.z+10.0;
+    return 10.0;
+  }
+  double vintageRise(const Layout& l)const{
+    const double run=max(1.0,styleFrontZ(l)-vintageRearZ(l));
+    return min(14.0,max(6.0,run*.087));
+  }
+  double vintageLiftAt(const Layout& l,double zz)const{
+    const double rear=vintageRearZ(l),front=styleFrontZ(l);
+    if(front<=rear+1.0)return 0.0;
+    const double t=max(0.0,min(1.0,(front-zz)/(front-rear)));
+    return vintageRise(l)*(t*t*(3.0-2.0*t));
+  }
+  double vintageAngleAt(const Layout& l,double zz)const{
+    const double rear=vintageRearZ(l),front=styleFrontZ(l);
+    if(front<=rear+1.0)return 0.0;
+    const double t=max(0.0,min(1.0,(front-zz)/(front-rear)));
+    const double dydz=-vintageRise(l)*6.0*t*(1.0-t)/(front-rear);
+    return atan(-dydz);
+  }
+  double styleSlope(const Layout& l)const{
+    // Modern is intentionally a gentle MX88-like rise; Vintage is curved,
+    // and is calculated by vintageLiftAt rather than any fixed angle.
+    if(l.spec.chassisStyle=="modern-workstation")return 3.0;
+    return 0.0;
+  }
+  double styleFrontZ(const Layout& l)const{
+    double back=1e100;
+    for(const Part& p:l.parts)if(p.type=="white_key")back=min(back,p.z);
+    return back<1e90?back-10.0:0.;
+  }
+  bool hasStyleDeck(const Layout& l)const{
+    return (l.spec.chassisStyle=="modern-workstation"||
+            l.spec.chassisStyle=="vintage-synth"||
+            l.spec.chassisStyle=="elevated-controller") &&
+           (l.spec.keys>0 || l.spec.chassisStyle=="elevated-controller");
+  }
+  // MIDREATION_PHASE3B6_REFINEMENTS_V1
+  void transformStyleDeck(size_t begin,const Layout& l,double deck,
+                          const Part* part=nullptr){
+    if(!hasStyleDeck(l)||begin>=vertices.size())return;
+    if(l.spec.chassisStyle=="elevated-controller"){
+      const double lift=styleElevation(l);
+      for(size_t i=begin;i<vertices.size();++i)vertices[i].p.y+=lift;
+    }else if(l.spec.chassisStyle=="vintage-synth"){
+      // Rotate each solid control as a rigid piece about its footprint center.
+      // Printed lettering has no Part; warp its very thin surface ink along
+      // the SAME eased roof profile without displacing its chosen position.
+      for(size_t i=begin;i<vertices.size();++i){
+        Vec3& v=vertices[i].p;
+        const double origin=part?(part->z+part->d*.5):v.z;
+        const double a=vintageAngleAt(l,origin),sn=sin(a),cs=cos(a);
+        const double dy=v.y-deck,dz=v.z-origin;
+        const double lift=vintageLiftAt(l,origin);
+        v.y=deck+lift+dy*cs-dz*sn+.45;
+        v.z=origin+dy*sn+dz*cs;
+      }
+    }else{
+      const double hinge=styleFrontZ(l);
+      if(hinge>0.0)inclinePanelMesh(begin,hinge,deck,styleSlope(l),.45);
+    }
+  }
+  // The actual roof follows the same transform as every physical control.
+  // The original lower chassis and wheels remain a stationary base underneath.
+  // MIDREATION_PHASE3B6_REFINEMENTS_V1
+  void renderStyleDeckAssembly(const Layout& l,const Part& body,double deck){
+    if(!hasStyleDeck(l))return;
+    const double x=body.x,z=body.z,w=body.w,d=body.d;
+    const bool keyboard=l.spec.keys>0;
+    const double rear=z+(keyboard?10.:5.);
+    const double front=keyboard?styleFrontZ(l):z+d-5.;
+    const double oldM=currentMetal,oldR=currentRoughness,oldS=currentSurface;
+    const auto surface=chassisStyle(l.spec);
+    currentMetal=surface.metal;currentRoughness=surface.rough;
+    currentSurface=surface.kind;
+    const Vec3 paint=color(body.color),side=shade(paint,.81);
+    if(front-rear<20.||w<45.){
+      currentMetal=oldM;currentRoughness=oldR;currentSurface=oldS;
+      return;
+    }
+    if(l.spec.chassisStyle=="elevated-controller"){
+      const double lift=styleElevation(l);
+      // Unlike the old riser, the core reaches into BOTH end caps and all
+      // the way to their REAR line; no lateral/rear daylight remains.
+      const double left=x+4.1,right=x+w-4.1,back=z+3.5;
+      const double top=deck+lift-.18;
+      roundedPrism(left,deck-3.0,back,right-left,top-(deck-3.0),
+                   front-back,2.2,.45,side);
+      // This finished roof is below the printed text and control bases.
+      roundedPrism(left+.35,top-.15,back+.35,right-left-.7,.25,
+                   front-back-.7,1.8,.1,shade(paint,1.05));
+      // Long continuous side seams reinforce the intentionally raised case.
+      currentSurface=0.;currentMetal=.46;currentRoughness=.46;
+      for(double xx:{left+1.,right-2.2})
+        roundedPrism(xx,deck-1.8,back+2.,1.2,lift+.85,
+                     front-back-4.,.35,.16,shade(paint,.67));
+    }else if(l.spec.chassisStyle=="vintage-synth"){
+      // A smooth variable-slope roof, tessellated into real curved strips.
+      // Every segment has closed left/right support walls down to the
+      // original shell. This replaces the tall, straight triangular wedge.
+      const double left=x+4.1,right=x+w-4.1,bottom=deck-3.0;
+      const double sealedRear=z+3.5; // close the back-to-roof transition
+      const int slices=32;
+      for(int i=0;i<slices;++i){
+        const double z0=sealedRear+(front-sealedRear)*i/slices;
+        const double z1=sealedRear+(front-sealedRear)*(i+1)/slices;
+        const double y0=deck+vintageLiftAt(l,z0)+.16;
+        const double y1=deck+vintageLiftAt(l,z1)+.16;
+        quad({left,y0,z0},{right,y0,z0},{right,y1,z1},
+             {left,y1,z1},shade(paint,1.055));
+        quad({left,bottom,z0},{left,y0,z0},{left,y1,z1},
+             {left,bottom,z1},shade(side,.91));
+        quad({right,bottom,z0},{right,bottom,z1},{right,y1,z1},
+             {right,y0,z0},shade(side,.74));
+      }
+      const double yr=deck+vintageLiftAt(l,sealedRear)+.16;
+      const double yf=deck+vintageLiftAt(l,front)+.16;
+      quad({left,bottom,sealedRear},{right,bottom,sealedRear},{right,yr,sealedRear},
+           {left,yr,sealedRear},shade(side,.74));
+      quad({left,bottom,front},{left,yf,front},{right,yf,front},
+           {right,bottom,front},shade(side,.83));
+    }else{
+      // MIDREATION_PHASE3B7_WORKSTATION_STAGE_V1
+      // MX88 workstation: a gentle existing 3-degree control slope, plus
+      // an explicitly OVERHANGING REAR HOUSING (22 mm fore/aft shoulder).
+      // The rest of the deck, controls and labeling keep the same transform.
+      const double left=x+4.3,right=x+w-4.3,deg=styleSlope(l);
+      const double a=deg*PI/180.;
+      const double deckRear=z+23.0;
+      const double rise=(front-deckRear)*sin(a);
+      const double projectedRear=front+(deckRear-front)*cos(a);
+      const size_t begin=vertices.size();
+      roundedPrism(left,deck-.25,deckRear,right-left,.20,front-deckRear,
+                   2.8,.075,shade(paint,1.065));
+      inclinePanelMesh(begin,front,deck,deg,.45);
+      const double bottom=deck-3.,topBack=deck+rise+.34,topFront=deck+.34;
+      const Vec3 B0{left,bottom,projectedRear},B1{right,bottom,projectedRear};
+      const Vec3 F0{left,bottom,front},F1{right,bottom,front};
+      const Vec3 U0{left,topBack,projectedRear},U1{right,topBack,projectedRear};
+      const Vec3 V0{left,topFront,front},V1{right,topFront,front};
+      quad(B0,U0,U1,B1,shade(side,.79));
+      quad(B1,U1,V1,F1,shade(side,.75));
+      quad(B0,F0,V0,U0,shade(side,.93));
+      quad(F0,F1,V1,V0,shade(side,.76));
+
+      // Overhanging rear case is a continuous, full-width solid shell:
+      // thin upper lip at Z+1, its rounded 22-mm roof, and a recessed lower
+      // support. All extra surfaces remain at/below the control plane.
+      const double zz=z+1.0,rs=22.0,yr=deck+rise+.20;
+      const double low=yr-14.0;
+      quad({left,39.0,z+15.5},{right,39.0,z+15.5},
+           {right,45.0,z+1.0},{left,45.0,z+1.0},shade(side,.71));
+      quad({left,45.0,zz},{right,45.0,zz},
+           {right,low,zz},{left,low,zz},shade(side,.80));
+      // Visible underside of the projecting lip, joining the inset case.
+      quad({left,45.0,zz},{left,45.0,z+15.5},
+           {right,45.0,z+15.5},{right,45.0,zz},shade(side,.63));
+      for(int i=0;i<32;++i){
+        const double a0=(PI*.5)*i/32.,a1=(PI*.5)*(i+1)/32.;
+        auto pt=[&](double t,double xx)->Vec3{
+          return {xx,low+14.0*sin(t),zz+rs*(1.0-cos(t))};
+        };
+        quad(pt(a0,left),pt(a1,left),pt(a1,right),pt(a0,right),
+             shade(paint,.91));
+      }
+    }
+    currentMetal=oldM;currentRoughness=oldR;currentSurface=oldS;
+  }
+
+  void renderHingedSynthPanel(const Layout& l,const Part& body,double deck){
+    if(l.spec.synthPanel!="hinged" || !l.spec.keys)return;
+    double keyBack=1e100;
+    for(const Part &part:l.parts)
+      if(part.type=="white_key")keyBack=min(keyBack,part.z);
+    if(keyBack==1e100)return;
+    const double hingeZ=keyBack-11.0;
+    const double panelBack=body.z+9.0;
+    // Keep the TOP of the moving plate behind the hinge at every angle.
+    // A thicker, steeper plate needs a larger setback at its front edge.
+    const double frontSetback=max(1.5,1.70*tan(l.spec.panelAngle*PI/180.)+.75);
+    const double panelFront=hingeZ-frontSetback;
+    const double span=panelFront-panelBack;
+    if(span<17.)return;
+    const double a=l.spec.panelAngle*PI/180.,co=cos(a),si=sin(a);
+    const Vec3 chassis=color(body.color);
+    const size_t start=vertices.size();
+    // Plate is a genuinely tilted, chamfered mesh rather than a shader slope.
+    roundedPrism(body.x+9.5,deck+.05,panelBack,body.w-19.0,1.65,span,
+                 4.2,.65,shade(chassis,1.05));
+    inclinePanelMesh(start,hingeZ,deck,l.spec.panelAngle);
+    // MIDREATION_PHASE3_DECK_SIZING_V5: restrained manufactured plate trim.
+    // These pieces follow the tilted panel and stay inside the hinge line;
+    // no changes to the flat chassis, moving controls, or wheel apertures.
+    const size_t edgeStart=vertices.size();
+    const Vec3 edgeTint=shade(color("steel"),.56);
+    roundedPrism(body.x+11.2,deck+1.71,panelBack+2.2,
+                 body.w-22.4,.23,1.15,.35,.06,edgeTint);
+    const double railDepth=max(1.,span-8.0);
+    for(double px:{body.x+10.5,body.x+body.w-11.5})
+      roundedPrism(px,deck+1.71,panelBack+3.8,
+                   1.0,.22,railDepth,.33,.06,shade(chassis,.79));
+    inclinePanelMesh(edgeStart,hingeZ,deck,l.spec.panelAngle);
+    // MIDREATION_PHASE3_CLOSED_HINGE_V3
+    // The V1 supports left a large see-through opening under the raised
+    // plate. Close the entire rear and both ends with a continuous tapered
+    // metal enclosure. Match the plate UNDERSIDE, not a guessed height, so
+    // the skin has no visible rear seam at any supported hinge angle.
+    const double backZ=hingeZ+(panelBack-hingeZ)*co+.05*si;
+    const double backY=deck-(panelBack-hingeZ)*si+.05*co;
+    const double frontZ=hingeZ+(panelFront-hingeZ)*co+.05*si;
+    const double frontY=deck-(panelFront-hingeZ)*si+.05*co;
+    // All the enclosure surfaces end AT OR BEHIND the hinge axis. Both
+    // sidewalls fit inside the hinge barrel's left/right endpoints.
+    const double left=body.x+9.5,right=body.x+body.w-9.5;
+    const Vec3 shell=shade(chassis,.78);
+    // Solid, full-width rear wall: eliminates the hole at the back.
+    quad({left,deck,backZ},{right,deck,backZ},
+         {right,backY,backZ},{left,backY,backZ},shade(shell,.91));
+    // Integral tapered end cheeks: no triangular openings along either side.
+    quad({left,deck,backZ},{left,backY,backZ},
+         {left,frontY,frontZ},{left,deck,frontZ},shade(shell,.88));
+    quad({right,deck,frontZ},{right,frontY,frontZ},
+         {right,backY,backZ},{right,deck,backZ},shade(shell,.82));
+    // The short front cap stops flush with the actual end of the moving plate.
+    // It is tucked just behind the stationary hinge barrel.
+    quad({left,deck,frontZ},{right,deck,frontZ},
+         {right,frontY,frontZ},{left,frontY,frontZ},shade(shell,.72));
+    // Metal hinge axis is separate geometry, fixed to the stationary body.
+    const Vec3 metal=shade(color("steel"),.76);
+    rod({body.x+9.,deck+1.1,hingeZ},
+        {body.x+body.w-9.,deck+1.1,hingeZ},1.7,1.7,metal,12);
+    for(double px:{body.x+13.,body.x+body.w-13.})
+      rod({px,deck+.6,hingeZ},{px+2.0,deck+.6,hingeZ},2.2,2.2,
+          shade(metal,.75),12);
+  }
+  double synthHingeZ(const Layout& l)const{
+    double back=1e100;
+    for(const Part &p:l.parts)if(p.type=="white_key")back=min(back,p.z);
+    return back==1e100?0.:back-11.0;
+  }
+
+  // MIDREATION_PHASE3_SPACE_HINGE_V4
+  // Truncate the rigid lower case at the projected rear edge of the tilted
+  // plate. The controller coordinates themselves stay in panel-local space
+  // and rotate onto the same raised surface; they must NOT be compressed.
+  Part hingedOuterShell(const Layout& l,const Part& original)const{
+    if(l.spec.synthPanel!="hinged" || !l.spec.keys)return original;
+    const double pivot=synthHingeZ(l);
+    const double a=l.spec.panelAngle*PI/180.;
+    const double backLocal=original.z+9.0;
+    const double projectedBack=pivot+(backLocal-pivot)*cos(a)+.05*sin(a);
+    // Leave a sub-millimeter overlap to eliminate rear hairline seams.
+    const double rear=max(original.z+1.0,projectedBack-.75);
+    if(rear>=original.z+original.d-35.)return original;
+    Part shell=original;
+    shell.z=rear;
+    shell.d=original.z+original.d-rear;
+    return shell;
+  }
+
   void build(const Layout &l){
     angle=l.spec.tilt*PI/180.;
     const double deck = l.spec.keys ? CONTROL_DECK_HEIGHT : DECK_HEIGHT;
@@ -1654,6 +2437,7 @@ struct Mesh {
     else keyProfile="semi-weighted";
     int index=0;
     for(const Part&p:l.parts){
+      const size_t partStart=vertices.size();
       auto c=color(p.color);double x=p.x,z=p.z,w=p.w,d=p.d;
       double cx=x+w*.5,cz=z+d*.5;
       // Keep per-object material identity through OBJ export. These values
@@ -1672,13 +2456,25 @@ struct Mesh {
       else if(p.type=="button" || p.type=="clicky" || p.type=="wheel")
         {currentMetal=.025;currentRoughness=.40;}
       if(p.type=="body"){
-        renderChassis(l,p,c,deck);
-        renderRearAssembly(l,p);
+        // V4: trim ONLY the rigid hinged shell, not the flat version and
+        // not the moving panel's original component-space coordinates.
+        const Part shell=hingedOuterShell(l,p);
+        renderChassis(l,shell,c,deck);
+        renderStyleDeckAssembly(l,p,deck);
+        renderRearAssembly(l,shell);
+        const size_t labelStart=vertices.size();
         renderPrintedLabels(l,p,deck);
-        renderEndPanels(l,p,deck);
+        if(l.spec.synthPanel=="hinged")
+          inclinePanelMesh(labelStart,synthHingeZ(l),deck,l.spec.panelAngle,1.8);
+        transformStyleDeck(labelStart,l,deck);
+        renderEndPanels(l,shell,deck);
         currentSurface=0.; // fasteners and trim keep their own optical values
-        cgiHousingDetails(l,p,deck);
-        photorealDetails(l,p,deck);
+        cgiHousingDetails(l,shell,deck);
+        photorealDetails(l,shell,deck);
+        renderHingedSynthPanel(l,p,deck);
+        renderModernWorkstation(l,p,deck);
+        renderPhase3BStyles(l,p,deck);
+        renderPhase3CManufacture(l,p,deck);
       }else if(premiumControl(p,deck)){
         // Component was generated by the footprint-safe physical mesh builder.
       }else if(p.type=="wheel"){
@@ -1720,6 +2516,11 @@ struct Mesh {
       else if(p.type=="black_key")keyBlack(p,keyProfile);
       else roundedPrism(x,deck,z,w,p.h,d,1.5,.5,c);
 
+      if(l.spec.synthPanel=="hinged" && p.type!="body" &&
+         p.type!="wheel" && p.type!="white_key" && p.type!="black_key")
+        inclinePanelMesh(partStart,synthHingeZ(l),deck,l.spec.panelAngle,1.8);
+      if(p.type!="body"&&p.type!="wheel"&&p.type!="white_key"&&p.type!="black_key")
+        transformStyleDeck(partStart,l,deck,&p);
       ++index;
     }
   }
@@ -1800,6 +2601,11 @@ void json(const Layout &l,const Mesh &mesh,const string &path){
   o<<",\"brandPosition\":\""<<jsonEscape(l.spec.brandPosition)<<"\"";
   o<<",\"brand\":\""<<jsonEscape(l.spec.brand)<<"\",\"printedLabels\":"<<(l.spec.printLabels?"true":"false");
   o<<",\"rearIO\":\""<<jsonEscape(l.spec.rearIO)<<"\"";
+  o<<",\"synthPanel\":\""<<jsonEscape(l.spec.synthPanel)<<"\"";
+  o<<",\"panelAngle\":"<<l.spec.panelAngle;
+  o<<",\"chassisStyle\":\""<<jsonEscape(l.spec.chassisStyle)<<"\"";
+  o<<",\"deckElevation\":\""<<jsonEscape(l.spec.deckElevation)<<"\"";
+  o<<",\"manufacturing\":\""<<jsonEscape(l.spec.manufacturing)<<"\"";
   o<<",\"finish\":\""<<jsonEscape(l.spec.finish)<<"\",\"sidePanels\":\""<<panelStyle(l.spec.panels)<<"\"";
   o<<",\"keyAction\":\""<<jsonEscape(l.spec.keyAction)<<"\",\"keycapProfile\":\""<<profile<<"\"";
   o<<",\"cgi\":{\"cornerRadius\":"<<l.spec.caseRadius
@@ -1812,6 +2618,12 @@ void json(const Layout &l,const Mesh &mesh,const string &path){
      <<",\"whitePitch\":"<<WHITE_KEY_PITCH<<",\"exposedBlackKeyLength\":"<<BLACK_KEY_LENGTH
      <<",\"blackWidth\":"<<BLACK_KEY_WIDTH<<",\"blackRise\":"<<BLACK_KEY_RISE
      <<",\"trayHeight\":"<<KEYBED_DECK_HEIGHT<<",\"controlDeckHeight\":"<<CONTROL_DECK_HEIGHT<<"}";
+  }
+  if(l.spec.keys){
+    const double usable=max(0.,l.spec.depth-keyboardKeyDepth(l.spec)-44.);
+    o<<",\"controlDeck\":{\"requestedUsableDepth\":"<<l.spec.controlDeckDepth
+     <<",\"actualUsableDepth\":"<<usable
+     <<",\"mode\":\""<<(l.spec.controlDeckDepth>0.?"selected":"auto")<<"\"}";
   }
   o<<",\"triangles\":"<<mesh.faceCount<<",\"parts\":[";
   for(size_t i=0;i<l.parts.size();i++){

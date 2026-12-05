@@ -697,6 +697,7 @@ string endPanelColor(const string& p){
 struct Vertex {Vec3 p,n,c; double metal=0.08, roughness=0.42, surface=0.;};
 struct Mesh {
   vector<Vertex> vertices;int faceCount=0;double angle=0;
+  bool modernRearV2Active=false;
   double currentMetal=.12,currentRoughness=.36,currentSurface=0.;
   static Vec3 shade(Vec3 c,double f){return {min(1.,max(0.,c.x*f)),min(1.,max(0.,c.y*f)),min(1.,max(0.,c.z*f))};}
   void tri(Vec3 a,Vec3 b,Vec3 c,Vec3 rgb){
@@ -913,6 +914,80 @@ struct Mesh {
   // MIDREATION_PHASE3B6_REFINEMENTS_V1
   // Each non-Classic profile is a true closed end extrusion. No material
   // is ever placed over controls or keyboard keycaps.
+  // MIDREATION_MODERN_REAR_PROFILE_V2
+  // External enclosure profile. Negative Z extends toward the rear.
+  bool modernRearProfile(const Layout& l)const{
+    return l.spec.keys>0 && l.spec.chassisStyle=="modern-workstation" &&
+           l.spec.synthPanel!="hinged";
+  }
+  vector<pair<double,double>> modernRearSection(double z,double pivot,double deck)const{
+    using P=pair<double,double>; // (Z,Y)
+    const double a=3.0*PI/180.;
+    const double join=pivot+(z+8.0-pivot)*cos(a);
+    const double joinY=deck+(pivot-(z+8.0))*sin(a)+.34;
+    const double roof=pivot+(z+23.0-pivot)*cos(a);
+    const double roofY=deck+(pivot-(z+23.0))*sin(a)+.34;
+    vector<P> q;
+    auto line=[&](P a,P b,int n){
+      for(int i=1;i<=n;++i){const double t=double(i)/n;
+        q.push_back({a.first+(b.first-a.first)*t,a.second+(b.second-a.second)*t});}
+    };
+    auto curve=[&](P a,P b,P c,P d,int n){
+      for(int i=1;i<=n;++i){const double t=double(i)/n,u=1.0-t;
+        q.push_back({u*u*u*a.first+3*u*u*t*b.first+3*u*t*t*c.first+t*t*t*d.first,
+                     u*u*u*a.second+3*u*u*t*b.second+3*u*t*t*c.second+t*t*t*d.second});}
+    };
+    // Lower return, short rounded rear nose, then the long upper diagonal.
+    // The tip is deliberately OUTSIDE every legacy housing surface.
+    const P base{z+3.0,18.7}, heel{z-29.,31.5}, noseLower{z-37.,36.0};
+    const P noseUpper{z-37.,41.0}, shoulder{z-9.,joinY-2.4};
+    q.push_back(base);
+    line(base,heel,16);
+    line(heel,noseLower,12);
+    curve(noseLower,{z-40.5,37.9},{z-40.0,39.2},noseUpper,24);
+    // Strong diagonal, not a vertical rear wall. Round the upper shoulder
+    // into the existing deck, retaining its actual three-degree tangent.
+    line(noseUpper,shoulder,48);
+    curve(shoulder,{z-4.,joinY+1.2},{join-6.,joinY+6.*tan(a)},
+          {join,joinY},48);
+    line({join,joinY},{roof,roofY},80);
+    return q;
+  }
+  // A rear overhang makes the full cheek concave. A fan from the lower
+  // corner would draw triangles OUTSIDE the silhouette and hide the bevel.
+  vector<array<size_t,3>> modernProfileTriangles(const vector<pair<double,double>>& p)const{
+    vector<array<size_t,3>> result;
+    vector<size_t> ids;
+    for(size_t i=0;i<p.size();++i)ids.push_back(i);
+    auto turn=[&](size_t a,size_t b,size_t c){
+      return (p[b].first-p[a].first)*(p[c].second-p[a].second)
+            -(p[b].second-p[a].second)*(p[c].first-p[a].first);
+    };
+    double area=0.0;
+    for(size_t i=0;i<p.size();++i){const auto& a=p[i];const auto& b=p[(i+1)%p.size()];
+      area+=a.first*b.second-b.first*a.second;}
+    const double sign=area>=0.0?1.0:-1.0;
+    while(ids.size()>3){
+      bool found=false;
+      for(size_t i=0;i<ids.size();++i){
+        const size_t a=ids[(i+ids.size()-1)%ids.size()],b=ids[i],c=ids[(i+1)%ids.size()];
+        const double t=turn(a,b,c)*sign;
+        if(fabs(t)<1e-8){ids.erase(ids.begin()+i);found=true;break;}
+        if(t<0.0)continue;
+        bool inside=false;
+        for(size_t j:ids){if(j==a||j==b||j==c)continue;
+          if(turn(a,b,j)*sign>=-1e-8 && turn(b,c,j)*sign>=-1e-8 &&
+             turn(c,a,j)*sign>=-1e-8){inside=true;break;}}
+        if(inside)continue;
+        result.push_back({a,b,c});ids.erase(ids.begin()+i);found=true;break;
+      }
+      if(!found)throw runtime_error("Modern rear profile triangulation failed");
+    }
+    if(ids.size()==3 && fabs(turn(ids[0],ids[1],ids[2]))>1e-8)
+      result.push_back({ids[0],ids[1],ids[2]});
+    return result;
+  }
+
   void renderEndPanels(const Layout& l,const Part& p,double deck){
     const string& family=l.spec.chassisStyle;
     if(family=="modern-workstation"||family=="vintage-synth"||
@@ -933,22 +1008,11 @@ struct Mesh {
         vector<pair<double,double>> cross;
         if(family=="modern-workstation"){
           // MIDREATION_PHASE3B7_WORKSTATION_STAGE_V1
-          // MX88-like projecting rear: the upper rear casing protrudes
-          // toward the back relative to its inset lower support. Unlike a
-          // rounded Stage case, it has a pronounced undercut / shoulder.
-          // Keep all points inside the original body footprint.
+          // V2: lower cheek stays in place; the new rear section is exterior.
           const double a=3.0*PI/180.;
-          const double rearRoof=deck+max(0.,pivot-(z+23.))*sin(a)+.20;
-          cross={{z+15.5,1.0},{z+15.5,38.5},
-                 {z+7.0,40.5},{z+1.0,45.0},
-                 {z+1.0,rearRoof-14.0}};
-          // Actual rolled overhang: 22 mm of rearward projection compared
-          // with the control deck's beginning at Z+23, NOT a tiny trim.
-          for(int i=1;i<=24;++i){
-            const double t=(PI*.5)*i/24.;
-            cross.push_back({z+1.0+22.0*(1.0-cos(t)),
-                             rearRoof-14.0+14.0*sin(t)});
-          }
+          cross={{z+15.5,1.0},{z+15.5,18.7}};
+          const auto section=modernRearSection(z,pivot,deck);
+          cross.insert(cross.end(),section.begin(),section.end());
           for(int i=1;i<=6;++i){
             const double zz=z+23.0+(pivot-(z+23.0))*i/6.;
             cross.push_back({zz,deck+max(0.,pivot-zz)*sin(a)+.20});
@@ -1009,13 +1073,33 @@ struct Mesh {
           auto at=[&](size_t i,double xx)->Vec3{
             return {xx,cross[i].second,cross[i].first};
           };
-          for(size_t i=1;i+1<cross.size();++i){
-            tri(at(0,px),at(i,px),at(i+1,px),shade(tint,.93));
-            tri(at(0,px+thick),at(i+1,px+thick),at(i,px+thick),tint);
-          }
-          for(size_t i=0;i<cross.size();++i){
-            const size_t j=(i+1)%cross.size();
-            quad(at(i,px),at(j,px),at(j,px+thick),at(i,px+thick),shade(tint,.80));
+          if(modernRearProfile(l)){
+            double area=0.;
+            for(size_t i=0;i<cross.size();++i){
+              const auto& a=cross[i];const auto& b=cross[(i+1)%cross.size()];
+              area+=a.first*b.second-b.first*a.second;
+            }
+            for(const auto& t:modernProfileTriangles(cross)){
+              const size_t a=t[0],b=area>0.?t[1]:t[2],c=area>0.?t[2]:t[1];
+              tri(at(a,px),at(b,px),at(c,px),shade(tint,.93));
+              tri(at(a,px+thick),at(c,px+thick),at(b,px+thick),tint);
+            }
+            for(size_t i=0;i<cross.size();++i){
+              const size_t j=(i+1)%cross.size();
+              for(int k=0;k<2;++k){
+                const double a=px+thick*k/2.,b=px+thick*(k+1)/2.;
+                quad(at(i,a),at(j,a),at(j,b),at(i,b),shade(tint,.96));
+              }
+            }
+          }else{
+            for(size_t i=1;i+1<cross.size();++i){
+              tri(at(0,px),at(i,px),at(i+1,px),shade(tint,.93));
+              tri(at(0,px+thick),at(i+1,px+thick),at(i,px+thick),tint);
+            }
+            for(size_t i=0;i<cross.size();++i){
+              const size_t j=(i+1)%cross.size();
+              quad(at(i,px),at(j,px),at(j,px+thick),at(i,px+thick),shade(tint,.80));
+            }
           }
         };
         extrude(x+.55);extrude(x+w-thick-.55);
@@ -1489,13 +1573,19 @@ struct Mesh {
       const double stageRearRoll=l.spec.chassisStyle=="stage-piano"?8.0:0.0;
       // MIDREATION_STAGE_PIANO_JOIN_NOSE_V6: extend the structural panel to the KEYBED, not short of it.
     const double stageEdgeRoom=0.0;
+      // Modern V2: retreat the old square rear edge to the new shoulder.
+      // Leave the rest of the original deck and every wheel well intact.
+      const bool rearV2=modernRearProfile(l);
+      const double modernRoll=rearV2?max(0.0,z+8.0-rearPanelStart):0.0;
+      if(rearV2 && rearInset>0.0){
+        roundedPrism(x+shellInset,0,z,w-2*shellInset,lowShellTop,
+                     rearInset+1.0,1.0,.20,shade(c,.74));
+      }
       if(panelDepth>2.0){
-        roundedPrism(x+1.8,lowShellTop-1.1,rearPanelStart+stageRearRoll,w-3.6,
-                     deck-(lowShellTop-1.1),max(1.0,panelDepth-stageRearRoll-stageEdgeRoom),
-                     // MIDREATION_STAGE_PIANO_VERTICAL_FRONT_V8: retain the Classic flat centre join; no X/Z roll.
+        roundedPrism(x+1.8,lowShellTop-1.1,rearPanelStart+stageRearRoll+modernRoll,w-3.6,
+                     deck-(lowShellTop-1.1),max(1.0,panelDepth-stageRearRoll-stageEdgeRoom-modernRoll),
                      10.0,2.0,shade(c,1.10));
-        roundedPrism(x+3.8,deck-.9,z+3.8+stageRearRoll,w-7.6,.9,max(1.0,panelFront-(z+1.8)-3.2-stageRearRoll-stageEdgeRoom),
-                     // MIDREATION_STAGE_PIANO_VERTICAL_FRONT_V8: the flat centre skin remains connected.
+        roundedPrism(x+3.8,deck-.9,z+3.8+stageRearRoll+modernRoll,w-7.6,.9,max(1.0,panelFront-(z+1.8)-3.2-stageRearRoll-stageEdgeRoom-modernRoll),
                      8.5,.27,shade(c,1.07));
       }
       // MIDREATION_STAGE_PIANO_MOUNTING_SIDES_V4: flat mounting land.
@@ -1640,7 +1730,7 @@ struct Mesh {
                    shade(color("black"),.70));
       // A narrow rear top seam and a few recessed fasteners emphasize the
       // join between the raised control housing and the lower keybed shell.
-      if(panelDepth>22.0 && l.spec.chassisStyle!="stage-piano"){
+      if(panelDepth>22.0 && l.spec.chassisStyle!="stage-piano" && !modernRearProfile(l)){
         roundedPrism(x+8.0,deck+.04,z+6,w-16,.16,1.15,.4,.05,shade(c,.63));
         for(double px:{x+10,x+w-10}){
           cylinder(px,deck+.02,z+10,1.7,.32,color("steel"),16);
@@ -2313,26 +2403,27 @@ struct Mesh {
       quad(B0,F0,V0,U0,shade(side,.93));
       quad(F0,F1,V1,V0,shade(side,.76));
 
-      // Overhanging rear case is a continuous, full-width solid shell:
-      // thin upper lip at Z+1, its rounded 22-mm roof, and a recessed lower
-      // support. All extra surfaces remain at/below the control plane.
-      const double zz=z+1.0,rs=22.0,yr=deck+rise+.20;
-      const double low=yr-14.0;
-      quad({left,39.0,z+15.5},{right,39.0,z+15.5},
-           {right,45.0,z+1.0},{left,45.0,z+1.0},shade(side,.71));
-      quad({left,45.0,zz},{right,45.0,zz},
-           {right,low,zz},{left,low,zz},shade(side,.80));
-      // Visible underside of the projecting lip, joining the inset case.
-      quad({left,45.0,zz},{left,45.0,z+15.5},
-           {right,45.0,z+15.5},{right,45.0,zz},shade(side,.63));
-      for(int i=0;i<32;++i){
-        const double a0=(PI*.5)*i/32.,a1=(PI*.5)*(i+1)/32.;
-        auto pt=[&](double t,double xx)->Vec3{
-          return {xx,low+14.0*sin(t),zz+rs*(1.0-cos(t))};
-        };
-        quad(pt(a0,left),pt(a1,left),pt(a1,right),pt(a0,right),
-             shade(paint,.91));
+      // V2: actual full-width rear housing, matching the end cheek profile.
+      // The cheek's inner face is x+8.05 (0.55 + 7.5); do not overlap its
+      // exterior skin. This prevents duplicate surfaces/z-fighting.
+      const auto section=modernRearSection(z,front,deck);
+      const double outerLeft=x+8.05,outerRight=x+w-8.05;
+      auto point=[](const pair<double,double>& p,double xx)->Vec3{
+        return {xx,p.second,p.first};
+      };
+      for(size_t i=1;i<section.size();++i){
+        const auto& p0=section[i-1];const auto& p1=section[i];
+        quad(point(p0,outerLeft),point(p1,outerLeft),
+             point(p1,outerRight),point(p0,outerRight),shade(paint,1.00));
       }
+      // The underside closes against the lower enclosure and the original
+      // sloped deck. Its closure is inside the outer silhouette.
+      const auto base=section.front(),top=section.back();
+      const pair<double,double> inner{top.first,base.second};
+      quad(point(base,outerLeft),point(base,outerRight),
+           point(inner,outerRight),point(inner,outerLeft),shade(side,.80));
+      quad(point(inner,outerLeft),point(inner,outerRight),
+           point(top,outerRight),point(top,outerLeft),shade(side,.82));
     }
     currentMetal=oldM;currentRoughness=oldR;currentSurface=oldS;
   }
@@ -2430,6 +2521,7 @@ struct Mesh {
 
   void build(const Layout &l){
     angle=l.spec.tilt*PI/180.;
+    modernRearV2Active=modernRearProfile(l);
     const double deck = l.spec.keys ? CONTROL_DECK_HEIGHT : DECK_HEIGHT;
     string keyProfile=l.spec.keyAction;
     if(keyProfile=="synth"||keyProfile=="unweighted"||keyProfile=="synth-action"||keyProfile=="waterfall")keyProfile="waterfall";
@@ -2461,7 +2553,7 @@ struct Mesh {
         const Part shell=hingedOuterShell(l,p);
         renderChassis(l,shell,c,deck);
         renderStyleDeckAssembly(l,p,deck);
-        renderRearAssembly(l,shell);
+        if(!modernRearProfile(l))renderRearAssembly(l,shell);
         const size_t labelStart=vertices.size();
         renderPrintedLabels(l,p,deck);
         if(l.spec.synthPanel=="hinged")
@@ -2527,6 +2619,7 @@ struct Mesh {
   void obj(const string&path)const{
     ofstream o(path);if(!o)throw runtime_error("Cannot write OBJ: "+path);
     o<<"# Midreation C++ procedural OBJ; units=mm; vertex colors embedded\n";
+    if(modernRearV2Active)o<<"# MIDREATION_MODERN_REAR_PROFILE_V2; rear I/O temporarily omitted\n";
     o<<fixed<<setprecision(4);
     double ca=cos(angle),sa=sin(angle);
     for(auto v:vertices){double yy=v.p.y*ca+v.p.z*sa,zz=-v.p.y*sa+v.p.z*ca;

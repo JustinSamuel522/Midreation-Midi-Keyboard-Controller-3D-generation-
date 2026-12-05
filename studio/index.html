@@ -158,8 +158,8 @@ const controls=[
 ];
 const palettes=[{name:'Soft navy',value:'navy',hex:'#1a2647'},{name:'Midnight black',value:'black',hex:'#11131b'},{name:'Bright red',value:'bright-red',hex:'#f5131c'},{name:'Cloud white',value:'white',hex:'#edeff7'},{name:'Silver',value:'silver',hex:'#c1c5d4'},{name:'Mint teal',value:'teal',hex:'#38c2b8'},{name:'Lavender',value:'purple',hex:'#a17afa'},{name:'Ocean blue',value:'blue',hex:'#4280e8'},{name:'Warm brown',value:'wood',hex:'#8d5c3b'}];
 const profiles={
- board:{knobs:8,faders:4,buttons:6,pads:4,displays:0,clicky:0,footswitches:0,leds:0,switches:0},
- 'keyboard-synth':{knobs:8,faders:4,buttons:6,pads:8,displays:1,clicky:4,footswitches:0,leds:0,switches:0},
+ board:{knobs:12,faders:12,buttons:16,pads:16,displays:2,clicky:10,footswitches:0,leds:0,switches:0},
+ 'keyboard-synth':{knobs:12,faders:12,buttons:16,pads:16,displays:2,clicky:10,footswitches:0,leds:0,switches:0},
  foot:{knobs:0,faders:0,buttons:0,pads:0,displays:1,clicky:0,footswitches:6,leds:6,switches:0}
 };
 let currentStep=1,selectedType='board',selectedColor='navy',results=[],active=0,mode='3d';
@@ -236,7 +236,15 @@ function setProfile(type){
  $('synthPanelNote').hidden=type!=='keyboard-synth';
  updateChassisArchitectureUI();
  for(const c of controls){$('count-'+c.id).value=profiles[type][c.id]||0;$('zone-'+c.id).value='auto';if($('layout-'+c.id))$('layout-'+c.id).value='auto';if($('spacing-'+c.id))$('spacing-'+c.id).value='';}
- if(type==='keyboard-synth'){$('zone-knobs').value='top-left';$('zone-pads').value='right';$('zone-displays').value='center';$('zone-faders').value='left';}
+ // MIDREATION_DEFAULT_PRIMARY_CONTROLS_V1
+ // Shared starting layout for desktop and keyboard controllers; foot stays unchanged.
+ if(type==='board'||type==='keyboard-synth'){
+  const preferred={knobs:'top-left',faders:'top-left',buttons:'bottom',clicky:'left',pads:'right',displays:'center'};
+  const arrangements={knobs:'row',faders:'row',buttons:'row',clicky:'row',pads:'grid'};
+  for(const [id,zone] of Object.entries(preferred))$('zone-'+id).value=zone;
+  for(const [id,layout] of Object.entries(arrangements))$('layout-'+id).value=layout;
+  // The existing reset loop sets spacing to the empty (Balanced) option.
+ }
  if(type==='foot'){$('zone-footswitches').value='bottom';$('zone-displays').value='top';$('primaryControls').prepend($('count-footswitches').closest('.control-card'));}else{$('extraControls').prepend($('count-footswitches').closest('.control-card'));}
  $('pitch').checked=type==='keyboard-synth';$('mod').checked=type==='keyboard-synth';
  $('width').value='';$('depth').value='';syncGrammar();

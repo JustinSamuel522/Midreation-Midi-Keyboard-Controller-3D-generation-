@@ -698,6 +698,7 @@ struct Vertex {Vec3 p,n,c; double metal=0.08, roughness=0.42, surface=0.;};
 struct Mesh {
   vector<Vertex> vertices;int faceCount=0;double angle=0;
   bool modernRearV2Active=false;
+  bool modernRearInputsActive=false;
   double currentMetal=.12,currentRoughness=.36,currentSurface=0.;
   static Vec3 shade(Vec3 c,double f){return {min(1.,max(0.,c.x*f)),min(1.,max(0.,c.y*f)),min(1.,max(0.,c.z*f))};}
   void tri(Vec3 a,Vec3 b,Vec3 c,Vec3 rgb){
@@ -1328,7 +1329,7 @@ struct Mesh {
       if(!hole)cube(a,c,z,b-a,e-c,depth,tint);
     }
   }
-  void renderRearAssembly(const Layout& l,const Part& p){
+  void renderRearAssembly(const Layout& l,const Part& p,bool isolated=false){
     if(l.spec.rearIO=="none")return;
     const bool desktop=!l.spec.keys && l.spec.kind.find("foot")==string::npos;
     const bool keyboard=l.spec.keys>0;
@@ -1356,10 +1357,12 @@ struct Mesh {
     auto wall=[&](double ax,double ay,double aw,double ah){
       if(aw>1e-6&&ah>1e-6)cube(ax,ay,face,aw,ah,3.0-.35,shade(paint,.82));
     };
+    if(!isolated){
     wall(wallLeft,wallBottom,wallRight-wallLeft,y-wallBottom);
     wall(wallLeft,y+h,wallRight-wallLeft,wallTop-y-h);
     wall(wallLeft,y,left-wallLeft-.65,h);
     wall(right+.65,y,wallRight-right-.65,h);
+    }
 
     currentSurface=0.;currentMetal=.46;currentRoughness=.46;
     vector<RearOpening> holes;
@@ -1441,7 +1444,7 @@ struct Mesh {
     }
     // Port labels on the solid surround ABOVE the service plate, not on
     // the sockets, and oriented for a person looking at the rear wall.
-    if(l.spec.printLabels){
+    if(l.spec.printLabels && !isolated){
       const Vec3 ink=markingColor(paint);
       const double textY=y+h+(desktop?1.8:3.2),inkZ=face-.035;
       if(desktop)printInk("USB-C",center,textY,inkZ,2.8,true,ink);
@@ -1513,6 +1516,117 @@ struct Mesh {
          {x+w,y+tipHeight,z+d},{x,y+tipHeight,z+d},shade(paint,.78));
   }
 
+  // MIDREATION_MODERN_REAR_INPUTS_V1
+  // Right when viewed from the rear (negative Z) is the low-X end.
+  // Keep the entire cavity BELOW the approved V2 overhang (Y=18.7+).
+  bool modernRearInputs(const Layout& l)const{
+    return modernRearProfile(l) && l.spec.rearIO=="standard";
+  }
+  struct ModernInputRecess {double left,right,bottom,top,face,cutEnd;};
+  ModernInputRecess modernInputRecess(const Layout& l,const Part& p)const{
+    const double margin=max(25.0,l.spec.caseRadius+9.0);
+    const double width=min(154.0,p.w-2.0*margin);
+    return {p.x+margin,p.x+margin+width,1.70,17.00,p.z+5.15,p.z+8.50};
+  }
+  // Subtract a rectangular recess from ONLY the new lower-shell triangles.
+  // Each triangle is partitioned by the five planes: keep all outside pieces,
+  // discard the intersection. This removes the old rear wall AND the V2
+  // shallow closing strip, rather than hiding ports behind opaque geometry.
+  // Untouched triangles retain exactly their original vertices and materials.
+  void cutModernInputRecess(size_t first,const Layout& l,const Part& p){
+    if(!modernRearInputs(l)||first>=vertices.size())return;
+    const auto r=modernInputRecess(l,p);
+    if(r.right-r.left<60.0)return;
+    vector<Vertex> original(vertices.begin()+first,vertices.end());
+    vertices.resize(first);faceCount-=int(original.size()/3);
+    auto dist=[&](const Vertex& v,int k)->double{
+      switch(k){
+        case 0:return v.p.x-r.left;
+        case 1:return r.right-v.p.x;
+        case 2:return v.p.y-r.bottom;
+        case 3:return r.top-v.p.y;
+        default:return r.cutEnd-v.p.z;
+      }
+    };
+    auto interpolate=[](const Vertex& a,const Vertex& b,double t){
+      Vertex v=a;
+      v.p={a.p.x+(b.p.x-a.p.x)*t,a.p.y+(b.p.y-a.p.y)*t,a.p.z+(b.p.z-a.p.z)*t};
+      return v;
+    };
+    auto emit=[&](const vector<Vertex>& poly){
+      for(size_t i=1;i+1<poly.size();++i){
+        const Vec3 a=poly[0].p,b=poly[i].p,c=poly[i+1].p;
+        const Vec3 u{b.x-a.x,b.y-a.y,b.z-a.z},v{c.x-a.x,c.y-a.y,c.z-a.z};
+        const Vec3 n{u.y*v.z-u.z*v.y,u.z*v.x-u.x*v.z,u.x*v.y-u.y*v.x};
+        if(n.x*n.x+n.y*n.y+n.z*n.z<1e-18)continue;
+        vertices.push_back(poly[0]);vertices.push_back(poly[i]);vertices.push_back(poly[i+1]);++faceCount;
+      }
+    };
+    for(size_t i=0;i+2<original.size();i+=3){
+      vector<Vertex> inside{original[i],original[i+1],original[i+2]};
+      bool untouched=false;
+      for(int k=0;k<5;++k){
+        if(dist(inside[0],k)<=0.0 && dist(inside[1],k)<=0.0 && dist(inside[2],k)<=0.0){
+          untouched=true;break;
+        }
+      }
+      if(untouched){
+        vertices.insert(vertices.end(),inside.begin(),inside.end());++faceCount;continue;
+      }
+      for(int k=0;k<5&&!inside.empty();++k){
+        vector<Vertex> keep,discard;
+        Vertex a=inside.back();double da=dist(a,k);
+        for(const Vertex& b:inside){
+          const double db=dist(b,k);
+          if((da>=0.0)!=(db>=0.0)){
+            const Vertex q=interpolate(a,b,da/(da-db));
+            keep.push_back(q);discard.push_back(q);
+          }
+          if(db>=0.0)keep.push_back(b);else discard.push_back(b);
+          a=b;da=db;
+        }
+        emit(discard);inside.swap(keep);
+      }
+      // Remaining polygon is inside the recess: intentionally not emitted.
+    }
+  }
+  void renderModernRearInputs(const Layout& l,const Part& p){
+    if(!modernRearInputs(l))return;
+    const auto r=modernInputRecess(l,p);
+    const double width=r.right-r.left,center=(r.left+r.right)*.5,cy=(r.bottom+r.top)*.5;
+    if(width<60.0)return;
+    const double oldM=currentMetal,oldR=currentRoughness,oldS=currentSurface;
+    const Vec3 paint=color(p.color),lining=shade(paint,.66);
+    currentSurface=0.;currentMetal=.12;currentRoughness=.55;
+    // Four reveal walls join the existing lower rear surface to the recessed
+    // service plate. No projection into the approved upper shell.
+    const double z=p.z,f=r.face;
+    quad({r.left,r.bottom,z},{r.left,r.bottom,f},{r.left,r.top,f},{r.left,r.top,z},lining);
+    quad({r.right,r.bottom,z},{r.right,r.top,z},{r.right,r.top,f},{r.right,r.bottom,f},lining);
+    quad({r.left,r.bottom,z},{r.right,r.bottom,z},{r.right,r.bottom,f},{r.left,r.bottom,f},shade(lining,.87));
+    quad({r.left,r.top,z},{r.left,r.top,f},{r.right,r.top,f},{r.right,r.top,z},shade(lining,.80));
+    // Reuse the established five-port geometry at its original size. A
+    // synthetic body is only a coordinate carrier for the isolated panel;
+    // it never enters Layout or changes any Part dimensions.
+    Part bank=p;
+    const double edge=max(5.0,l.spec.caseRadius);
+    bank.w=width+2.0*edge+4.0;
+    bank.x=center-bank.w*.5;
+    bank.z=f-.35;
+    const size_t start=vertices.size();
+    renderRearAssembly(l,bank,true);
+    for(size_t i=start;i<vertices.size();++i)vertices[i].p.y+=cy-CONTROL_DECK_HEIGHT*.5;
+    // The 18.7-mm lower shell has little vertical room. Small labels fit
+    // in the solid top margin of the existing panel, not over its holes.
+    if(l.spec.printLabels){
+      const double pitch=min(27.,(width-46.)/4.);
+      const vector<string> names={"USB-B","MIDI IN","MIDI OUT","SUSTAIN","DC IN"};
+      const Vec3 ink=markingColor(shade(color("slate"),.43));
+      for(int i=0;i<5;++i)printInk(names[i],center+(i-2)*pitch,16.06,f-.035,.78,true,ink);
+    }
+    currentMetal=oldM;currentRoughness=oldR;currentSurface=oldS;
+  }
+
   void renderChassis(const Layout &l,const Part &p,Vec3 c,double deck){
     const double x=p.x,z=p.z,w=p.w,d=p.d;
     const Vec3 side=shade(c,.71);
@@ -1549,9 +1663,11 @@ struct Mesh {
       // control panel. The keys are mounted a few millimeters above a dark tray.
       // MIDREATION_STAGE_PIANO_CONVEX_EDGES_V3
       // MIDREATION_STAGE_PIANO_UPPER_FRONT_V7: restore the original lower outer shell.
+      const size_t lowerInputStart=vertices.size();
       roundedPrism(x+shellInset,0,z+rearInset,w-2*shellInset,
                      lowShellTop,d-rearInset,l.spec.caseRadius,2.6,
                      shade(c,.74));
+      cutModernInputRecess(lowerInputStart,l,p);
 
       const double trayM=currentMetal,trayR=currentRoughness,trayS=currentSurface;
       currentMetal=0.;currentRoughness=.90;currentSurface=5.;
@@ -1578,8 +1694,10 @@ struct Mesh {
       const bool rearV2=modernRearProfile(l);
       const double modernRoll=rearV2?max(0.0,z+8.0-rearPanelStart):0.0;
       if(rearV2 && rearInset>0.0){
+        const size_t rearInputStripStart=vertices.size();
         roundedPrism(x+shellInset,0,z,w-2*shellInset,lowShellTop,
                      rearInset+1.0,1.0,.20,shade(c,.74));
+        cutModernInputRecess(rearInputStripStart,l,p);
       }
       if(panelDepth>2.0){
         roundedPrism(x+1.8,lowShellTop-1.1,rearPanelStart+stageRearRoll+modernRoll,w-3.6,
@@ -2522,6 +2640,7 @@ struct Mesh {
   void build(const Layout &l){
     angle=l.spec.tilt*PI/180.;
     modernRearV2Active=modernRearProfile(l);
+    modernRearInputsActive=modernRearInputs(l);
     const double deck = l.spec.keys ? CONTROL_DECK_HEIGHT : DECK_HEIGHT;
     string keyProfile=l.spec.keyAction;
     if(keyProfile=="synth"||keyProfile=="unweighted"||keyProfile=="synth-action"||keyProfile=="waterfall")keyProfile="waterfall";
@@ -2553,7 +2672,8 @@ struct Mesh {
         const Part shell=hingedOuterShell(l,p);
         renderChassis(l,shell,c,deck);
         renderStyleDeckAssembly(l,p,deck);
-        if(!modernRearProfile(l))renderRearAssembly(l,shell);
+        if(modernRearProfile(l))renderModernRearInputs(l,shell);
+        else renderRearAssembly(l,shell);
         const size_t labelStart=vertices.size();
         renderPrintedLabels(l,p,deck);
         if(l.spec.synthPanel=="hinged")
@@ -2619,7 +2739,8 @@ struct Mesh {
   void obj(const string&path)const{
     ofstream o(path);if(!o)throw runtime_error("Cannot write OBJ: "+path);
     o<<"# Midreation C++ procedural OBJ; units=mm; vertex colors embedded\n";
-    if(modernRearV2Active)o<<"# MIDREATION_MODERN_REAR_PROFILE_V2; rear I/O temporarily omitted\n";
+    if(modernRearV2Active)o<<"# MIDREATION_MODERN_REAR_PROFILE_V2\n";
+    if(modernRearInputsActive)o<<"# MIDREATION_MODERN_REAR_INPUTS_V1; lower-right recessed bank\n";
     o<<fixed<<setprecision(4);
     double ca=cos(angle),sa=sin(angle);
     for(auto v:vertices){double yy=v.p.y*ca+v.p.z*sa,zz=-v.p.y*sa+v.p.z*ca;

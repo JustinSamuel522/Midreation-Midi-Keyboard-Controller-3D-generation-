@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 ENGINE=Path(os.environ.get('MIDREATION_ENGINE',ROOT/'build/midi_generator'))
-MARK='# MIDREATION_MODERN_REAR_PROFILE_V2; rear I/O temporarily omitted'
+MARK='# MIDREATION_MODERN_REAR_PROFILE_V2'
 
 
 def generate(folder,style='modern-workstation',keys=25,depth=150,panels='matching'):

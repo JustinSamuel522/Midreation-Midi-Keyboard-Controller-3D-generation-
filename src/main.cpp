@@ -69,6 +69,7 @@ struct Spec {
   string rearIO="standard";
   string brand="MIDREATION";
   string brandPosition="auto";
+  bool rearBrand=false;
   // MIDREATION_PHASE3_HINGED_SYNTH_V1: alternate keybed control-deck profile.
   string synthPanel="flat"; double panelAngle=30.0;
   // MIDREATION_PHASE3_DECK_SIZING_V5: 0=Auto; otherwise usable control space.
@@ -130,6 +131,9 @@ Spec parse(const string&path){
         s.panels=get(a,"panels",get(a,"corners",s.panels));s.finish=get(a,"finish",s.finish);s.rearIO=get(a,"rear_io",s.rearIO);
         s.brand=get(a,"brand",s.brand);
         s.brandPosition=get(a,"brand_position",s.brandPosition);
+        const string rearBrand=get(a,"rear_brand",s.rearBrand?"on":"off");
+        if(rearBrand!="on"&&rearBrand!="off")throw runtime_error("rear_brand must be on or off");
+        s.rearBrand=rearBrand=="on";
         s.synthPanel=get(a,"synth_panel",s.synthPanel);
         s.panelAngle=getDouble(a,"panel_angle",s.panelAngle);
         s.controlDeckDepth=getDouble(a,"control_deck_depth",s.controlDeckDepth);
@@ -699,6 +703,7 @@ struct Mesh {
   vector<Vertex> vertices;int faceCount=0;double angle=0;
   bool modernRearV2Active=false;
   bool modernRearInputsActive=false;
+  bool rearBrandRendered=false;
   double currentMetal=.12,currentRoughness=.36,currentSurface=0.;
   static Vec3 shade(Vec3 c,double f){return {min(1.,max(0.,c.x*f)),min(1.,max(0.,c.y*f)),min(1.,max(0.,c.z*f))};}
   void tri(Vec3 a,Vec3 b,Vec3 c,Vec3 rgb){
@@ -2338,6 +2343,139 @@ struct Mesh {
 
   // MIDREATION_PHASE3_COMPLETE_3C
   // Front-wall captive fasteners and subtle low seams, below controls and keys.
+  // MIDREATION_REAR_BRANDING_V1
+  // Project pixel ink onto the EXISTING visible rear envelope. Work in
+  // local coordinates before global BODY tilt, with no changes to shell,
+  // ports, wheel housings or other components. Looking from -Z, left is +X.
+  void renderRearBrand(const Layout& l,const Part& body,double deck,size_t first){
+    if(!l.spec.rearBrand || l.spec.brand=="NONE" ||
+       l.spec.brand.find_first_not_of(' ')==string::npos)return;
+    const double x=body.x,z=body.z,w=body.w;
+    const double edge=max(18.0,l.spec.caseRadius+6.0);
+    const double right=x+w-edge; // rear viewer's LEFT edge
+    const double half=x+w*.5+2.0;
+    if(right<=half+4.0)return;
+    struct Face {Vec3 a,b,c;double det,x0,x1,y0,y1;};
+    vector<Face> faces;
+    // Only triangles in the rear zone of this body; no controls have been
+    // generated at the time of this call. Reject edge-on projected faces.
+    for(size_t i=first;i+2<vertices.size();i+=3){
+      const Vec3 a=vertices[i].p,b=vertices[i+1].p,c=vertices[i+2].p;
+      const double det=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+      if(fabs(det)<1e-9 || min({a.z,b.z,c.z})>z+22.0)continue;
+      const double x0=min({a.x,b.x,c.x}),x1=max({a.x,b.x,c.x});
+      const double y0=min({a.y,b.y,c.y}),y1=max({a.y,b.y,c.y});
+      if(x1<half||x0>right||y1<3.0)continue;
+      faces.push_back({a,b,c,det,x0,x1,y0,y1});
+    }
+    auto depth=[&](double xx,double yy){
+      double best=1e100;
+      for(const Face& f:faces){
+        if(xx<f.x0-1e-7||xx>f.x1+1e-7||yy<f.y0-1e-7||yy>f.y1+1e-7)continue;
+        const double u=((xx-f.a.x)*(f.c.y-f.a.y)-(yy-f.a.y)*(f.c.x-f.a.x))/f.det;
+        const double v=((f.b.x-f.a.x)*(yy-f.a.y)-(f.b.y-f.a.y)*(xx-f.a.x))/f.det;
+        if(u< -1e-7||v< -1e-7||u+v>1.0+1e-7)continue;
+        const double zz=f.a.z+u*(f.b.z-f.a.z)+v*(f.c.z-f.a.z);
+        if(zz<=z+22.0)best=min(best,zz);
+      }
+      return best;
+    };
+    const bool modern=modernRearProfile(l);
+    const bool desktop=!l.spec.keys&&l.spec.kind.find("foot")==string::npos;
+    const double portEdge=max(5.0,l.spec.caseRadius);
+    const double portWidth=desktop?54.0:min(154.0,w-2.0*portEdge-4.0);
+    // Centered legacy bank plus clearance. Modern's bank is low-X and low-Y,
+    // so the high-X upper face is entirely separate from its recess.
+    const double portRight=x+w*.5+portWidth*.5+3.0;
+    const double portTop=l.spec.keys?43.0:(desktop?24.0:23.0);
+    struct Band {double lo,hi;};
+    vector<Band> bands;
+    if(modern){
+      // Stay on the long diagonal ABOVE the rounded rear nose.
+      bands.push_back({43.0,56.0});
+    }else if(l.spec.keys){
+      if(l.spec.chassisStyle=="stage-piano")bands.push_back({30.0,45.5});
+      else bands.push_back({32.0,52.0});
+      // Compact keyboards can still use space above centered rear sockets.
+      bands.push_back({43.5,l.spec.chassisStyle=="stage-piano"?46.0:54.0});
+    }else{
+      if(l.spec.chassisStyle=="elevated-controller")
+        bands.push_back({deck+1.0,deck+styleElevation(l)-1.6});
+      bands.push_back({6.0,22.5});
+      bands.push_back({portTop+.4,25.5});
+    }
+    // A candidate must lie entirely on a continuous rear-facing patch.
+    // Reject gaps, corner transitions and abrupt changes in depth. The
+    // long angled Modern rear is permitted (it is not a vertical plane).
+    auto continuous=[&](double a,double b,double y,double h){
+      const int nx=max(2,int(ceil((b-a)/8.0))),ny=max(2,int(ceil(h/.65)));
+      vector<double> previous(nx+1,0.0);
+      for(int j=0;j<=ny;++j){
+        double last=0.0;
+        for(int i=0;i<=nx;++i){
+          const double zz=depth(a+(b-a)*i/nx,y+h*j/ny);
+          if(zz>1e90)return false;
+          if(i&&fabs(zz-last)>.35)return false;
+          if(j&&fabs(zz-previous[i])>2.6*h/ny+.05)return false;
+          previous[i]=zz;last=zz;
+        }
+      }
+      return true;
+    };
+    double chosenH=0.0,chosenY=0.0,chosenX=0.0;
+    const double units=inkWidth(l.spec.brand,1.0);
+    if(units<=0.0)return;
+    for(const Band& band:bands){
+      for(bool avoidPorts:{true,false}){
+        double lo=half;
+        if(avoidPorts&&l.spec.rearIO=="standard"&&!modern)lo=max(lo,portRight);
+        const double hmax=min({l.spec.keys?15.0:11.0,band.hi-band.lo,(right-lo)/units});
+        for(double h=floor(hmax*2.0)/2.0;h>=1.5 && h>chosenH;h-=.5){
+          const double a=right-units*h;
+          if(a<lo-1e-6)continue;
+          for(double y=(band.lo+band.hi-h)*.5;y>=band.lo-1e-6;y-=.5){
+            if(!modern&&l.spec.rearIO=="standard"&&a<portRight&&y<portTop+.15)continue;
+            if(continuous(a,right,y,h)){
+              chosenH=h;chosenY=y;chosenX=(a+right)*.5;break;
+            }
+          }
+          if(chosenH>=h)break;
+        }
+      }
+    }
+    if(chosenH<=0.0)return;
+    // Reuse the established 5x7 glyph generator. It emits two triangles
+    // per horizontal pixel run. Turn each run into narrow surface-mapped
+    // strips so the artwork follows the bevel instead of floating over it.
+    const size_t inkStart=vertices.size();
+    const int oldCount=faceCount;
+    const double om=currentMetal,orr=currentRoughness,os=currentSurface;
+    const Vec3 ink=markingColor(color(body.color));
+    printInk(l.spec.brand,chosenX,chosenY,0.0,chosenH,true,ink);
+    vector<Vertex> glyph(vertices.begin()+inkStart,vertices.end());
+    vertices.resize(inkStart);faceCount=oldCount;
+    vector<array<Vec3,4>> patches;
+    for(size_t i=0;i+5<glyph.size();i+=6){
+      double a=1e100,b=-1e100,c=1e100,d=-1e100;
+      for(size_t j=i;j<i+6;++j){const Vec3 p=glyph[j].p;
+        a=min(a,p.x);b=max(b,p.x);c=min(c,p.y);d=max(d,p.y);}
+      const int nx=max(1,int(ceil((b-a)/2.5))),ny=max(1,int(ceil((d-c)/.30)));
+      for(int j=0;j<ny;++j)for(int k=0;k<nx;++k){
+        const double ax=a+(b-a)*k/nx,bx=a+(b-a)*(k+1)/nx;
+        const double ay=c+(d-c)*j/ny,by=c+(d-c)*(j+1)/ny;
+        const double za=depth(ax,ay),zb=depth(ax,by),zc=depth(bx,by),zd=depth(bx,ay);
+        if(max({za,zb,zc,zd})>1e90)return; // do not emit a partial word
+        // Negative Z points out of the rear. Thin ink, not raised lettering.
+        patches.push_back({Vec3{ax,ay,za-.075},Vec3{ax,by,zb-.075},
+                           Vec3{bx,by,zc-.075},Vec3{bx,ay,zd-.075}});
+      }
+    }
+    currentMetal=0.;currentRoughness=.84;currentSurface=0.;
+    for(const auto& p:patches)quad(p[0],p[1],p[2],p[3],ink);
+    currentMetal=om;currentRoughness=orr;currentSurface=os;
+    rearBrandRendered=!patches.empty();
+  }
+
   void renderPhase3CManufacture(const Layout& l,const Part& body,double deck){
     if(l.spec.manufacturing!="precision")return;
     (void)deck;
@@ -2687,6 +2825,7 @@ struct Mesh {
         renderModernWorkstation(l,p,deck);
         renderPhase3BStyles(l,p,deck);
         renderPhase3CManufacture(l,p,deck);
+        renderRearBrand(l,shell,deck,partStart);
       }else if(premiumControl(p,deck)){
         // Component was generated by the footprint-safe physical mesh builder.
       }else if(p.type=="wheel"){
@@ -2741,6 +2880,7 @@ struct Mesh {
     o<<"# Midreation C++ procedural OBJ; units=mm; vertex colors embedded\n";
     if(modernRearV2Active)o<<"# MIDREATION_MODERN_REAR_PROFILE_V2\n";
     if(modernRearInputsActive)o<<"# MIDREATION_MODERN_REAR_INPUTS_V1; lower-right recessed bank\n";
+    if(rearBrandRendered)o<<"# MIDREATION_REAR_BRANDING_V1; rear-view left surface ink\n";
     o<<fixed<<setprecision(4);
     double ca=cos(angle),sa=sin(angle);
     for(auto v:vertices){double yy=v.p.y*ca+v.p.z*sa,zz=-v.p.y*sa+v.p.z*ca;
@@ -2813,6 +2953,8 @@ void json(const Layout &l,const Mesh &mesh,const string &path){
   else profile="semi-weighted";
   o<<",\"material\":\""<<jsonEscape(l.spec.material)<<"\",\"bodyColor\":\""<<jsonEscape(l.spec.color)<<"\",\"variant\":"<<l.id;
   o<<",\"brandPosition\":\""<<jsonEscape(l.spec.brandPosition)<<"\"";
+  o<<",\"rearBrand\":"<<(l.spec.rearBrand?"true":"false");
+  o<<",\"rearBrandRendered\":"<<(mesh.rearBrandRendered?"true":"false");
   o<<",\"brand\":\""<<jsonEscape(l.spec.brand)<<"\",\"printedLabels\":"<<(l.spec.printLabels?"true":"false");
   o<<",\"rearIO\":\""<<jsonEscape(l.spec.rearIO)<<"\"";
   o<<",\"synthPanel\":\""<<jsonEscape(l.spec.synthPanel)<<"\"";

@@ -58,6 +58,22 @@ namespace fs = std::filesystem;
 
 struct Vec3 {double x=0,y=0,z=0;};
 struct Part {string type,group,color; double x=0,z=0,w=0,d=0,h=0; double notchLeft=0,notchRight=0,notchDepth=0;};
+// MIDREATION_PHASE3_EDIT4_COMPONENTS_V1
+// Standard faders use a 17 mm footprint and 8 mm clearance at each end.
+// The slot includes the shaft radius at both extremes of the center travel.
+// Keep custom legacy widths/depths footprint-safe too.
+struct FaderGeometry {double capW,capD,shaftR,end,travel,slotD;};
+FaderGeometry faderGeometry(double w,double d){
+  const double s=min(min(w,d)/20.,1.8);
+  const double capD=min(d*.42,max(5.,w*.64));
+  const double shaftR=min({w*.32*.29,1.25*s,d*.10});
+  const double end=min(d*.30,max(capD*.5+2.56,shaftR+.5));
+  const double travel=d-2.*end;
+  return {w*.90,capD,shaftR,end,travel,travel+2.*shaftR};
+}
+string padBorder(const string& face){
+  return face=="pad-black-blue"?"pad-blue-border":"pad-black-border";
+}
 struct Rect {double x,z,w,d;};
 struct Group {string type,zone,color; int count=0,cols=0; double w=0,d=0,h=0,space=8; string layout="auto";};
 struct Spec {
@@ -108,6 +124,44 @@ double getDouble(const map<string,string>&a,const string&k,double d=0){auto v=ge
 pair<int,int> parseGrid(string s){auto x=s.find('x');if(x==string::npos)throw runtime_error("grid must look like 4x2");int a=stoi(s.substr(0,x)),b=stoi(s.substr(x+1));if(a<1||b<1||a>50||b>50)throw runtime_error("grid dimensions must be 1..50");return {a,b};}
 string jsonEscape(const string&s){string t;for(char c:s){if(c=='"'||c=='\\'){t+='\\';t+=c;}else if(c=='\n')t+="\\n";else if((unsigned char)c<32)t+=' ';else t+=c;}return t;}
 void positive(int x,const string&label){if(x<0||x>256)throw runtime_error(label+" count must be between 0 and 256");}
+
+// MIDREATION_PHASE3_EDIT4_CONTROL_LIMITS_V1
+// Control budget counts configured components, not piano keys or automatic rear I/O.
+int instrumentControlLimit(int keys){
+  if(keys<=0)return 200; // desktop and foot controllers
+  if(keys<=25)return 64;
+  if(keys<=37)return 80;
+  if(keys<=49)return 100;
+  if(keys<=61)return 128;
+  if(keys<=73)return 150;
+  if(keys<=76)return 160;
+  return 200;
+}
+void validateControlBudget(const Spec& s){
+  static const map<string,pair<int,string>> limits={
+    {"knob",{56,"Knobs / encoders"}}, {"fader",{48,"Faders"}},
+    {"button",{56,"Regular buttons"}}, {"clicky",{56,"Latch buttons"}},
+    {"pad",{64,"Drum pads"}}};
+  map<string,long long> counts;
+  long long total=static_cast<long long>(s.pitch)+s.mod;
+  for(const Group& g:s.groups){
+    counts[g.type]+=g.count;
+    total+=g.count;
+  }
+  for(const auto& entry:limits){
+    const auto n=counts[entry.first];
+    if(n>entry.second.first)
+      throw runtime_error(entry.second.second+" limit is "+to_string(entry.second.first)+
+                          " (requested "+to_string(n)+").");
+  }
+  const int cap=instrumentControlLimit(s.keys);
+  if(total>cap){
+    const string instrument=s.keys>0?to_string(s.keys)+"-key keyboard":
+      (s.kind.find("foot")!=string::npos?"foot controller":"desktop controller");
+    throw runtime_error("Total control limit for "+instrument+" is "+to_string(cap)+
+                        " (requested "+to_string(total)+"). Reduce the number of controls.");
+  }
+}
 
 Spec parse(const string&path){
   ifstream f(path);if(!f)throw runtime_error("Cannot open specification: "+path);
@@ -163,9 +217,9 @@ Spec parse(const string&path){
       } else {
         string type,zone="auto",color="";int count=0,cols=0;
         double w=0,d=0,h=0,space=8;
-        if(cmd=="knobs"||cmd=="encoders"){type="knob";w=19;d=19;h=12;space=10;color="slate";}
-        else if(cmd=="faders"||cmd=="sliders"){type="fader";w=17;d=59;h=5;space=12;color="cyan";}
-        else if(cmd=="pads"||cmd=="drumpads"){type="pad";w=27;d=27;h=5;space=5;color="purple";}
+        if(cmd=="knobs"||cmd=="encoders"){type="knob";w=12;d=12;h=8;space=10;color="slate";}
+        else if(cmd=="faders"||cmd=="sliders"){type="fader";w=17;d=61;h=5;space=12;color="cyan";}
+        else if(cmd=="pads"||cmd=="drumpads"){type="pad";w=27;d=27;h=5;space=5;color="pad-ivory";}
         else if(cmd=="buttons"){type="button";w=21;d=16;h=4;space=7;color="cyan";}
         else if(cmd=="switches"){type="switch";w=15;d=19;h=12;space=8;color="steel";}
         else if(cmd=="display"||cmd=="displays"){type="display";w=94;d=49;h=3;space=12;color="screen";}
@@ -183,12 +237,53 @@ Spec parse(const string&path){
           positive(normal,"Regular buttons");positive(clicky,"Clicky buttons");
           double buttonSpacing=getDouble(a,"spacing",7);
           if(buttonSpacing<0||buttonSpacing>80)throw runtime_error("Button spacing out of range");
-          if(normal)s.groups.push_back({"button",get(a,"zone","auto"),"cyan",normal,cols,21,16,4,buttonSpacing,get(a,"layout","auto")});
-          if(clicky)s.groups.push_back({"clicky",get(a,"zone","auto"),"purple",clicky,0,20,18,8,buttonSpacing,get(a,"layout","auto")});
+          // MIDREATION_PHASE3_EDIT4_DISPLAY_BUTTONS_V1
+          if(normal){
+            const string regularColor=get(a,"regular_color","cyan");
+            if(regularColor!="cyan"&&regularColor!="black")throw runtime_error("Regular button color must be cyan or black");
+            s.groups.push_back({"button",get(a,"zone","auto"),regularColor,normal,cols,21,16,4,buttonSpacing,get(a,"layout","auto")});
+          }
+          if(clicky){
+            const string finish=get(a,"latch_color","grey");
+            if(finish!="grey"&&finish!="gray"&&finish!="red")throw runtime_error("Latch color must be grey or red");
+            s.groups.push_back({"clicky",get(a,"zone","auto"),finish=="red"?"latch-red":"latch-grey",clicky,0,20,18,11,buttonSpacing,get(a,"layout","auto")});
+          }
           continue;
         }
+        if(type=="knob"){
+          if(a.count("diameter")){
+            if(a.count("width")||a.count("depth"))throw runtime_error("Knob diameter cannot be combined with width or depth");
+            const double diameter=getDouble(a,"diameter",12.);
+            if(diameter!=12.&&diameter!=18.&&diameter!=25.)throw runtime_error("Knob diameter must be 12, 18 or 25 mm");
+            w=d=diameter;h=diameter==12.?8.:(diameter==18.?12.:15.);
+          }else if(a.count("width")||a.count("depth")){
+            // Preserve legacy explicit width/depth grammar defaults.
+            w=d=19.;h=12.;
+          }
+        }else if(type=="fader" && a.count("travel")){
+          if(a.count("width")||a.count("depth"))throw runtime_error("Fader travel cannot be combined with width or depth");
+          const double travel=getDouble(a,"travel",45.);
+          if(travel!=30.&&travel!=45.&&travel!=60.)throw runtime_error("Fader travel must be 30, 45 or 60 mm");
+          w=17.;d=travel+16.;
+        }else if(type=="fader" && (a.count("width")||a.count("depth"))){
+          d=59.; // Legacy explicit footprint grammar remains available.
+        }else if(type=="pad" && a.count("finish")){
+          if(a.count("color"))throw runtime_error("Pad finish cannot be combined with color");
+          const string finish=get(a,"finish","ivory-black");
+          if(finish=="ivory-black")color="pad-ivory";
+          else if(finish=="black-blue")color="pad-black-blue";
+          else throw runtime_error("Pad finish must be ivory-black or black-blue");
+        }
+        if(type=="button" && a.count("regular_color")){
+          if(a.count("color"))throw runtime_error("Use either regular_color or color, not both");
+          color=get(a,"regular_color","cyan");
+          if(color!="cyan"&&color!="black")throw runtime_error("Regular button color must be cyan or black");
+        }
         if(type=="display"){
-          string size=get(a,"size","medium");if(size=="small"){w=62;d=37;}else if(size=="large"){w=120;d=67;}
+          const string size=get(a,"size","medium");
+          if(size=="small"){w=62;d=37;}
+          else if(size=="large"){w=120;d=67;}
+          else if(size!="medium")throw runtime_error("Display size must be small, medium or large");
         }
         w=getDouble(a,"width",w);d=getDouble(a,"depth",d);space=getDouble(a,"spacing",space);
         positive(count,type);
@@ -249,6 +344,7 @@ Spec parse(const string&path){
   if(s.manufacturing!="standard"&&s.manufacturing!="precision")
     throw runtime_error("manufacturing must be standard or precision");
   if(s.keys<0||s.keys>88)throw runtime_error("Key count must be 0..88");
+  validateControlBudget(s);
   if(s.tilt<-20||s.tilt>25)throw runtime_error("Tilt must be from -20 to 25 degrees");
   if(s.caseRadius<2||s.caseRadius>25)throw runtime_error("corner_radius must be 2..25 mm");
   if(s.keybedOverhang<6||s.keybedOverhang>23)throw runtime_error("keybed_overhang must be 6..23 mm");
@@ -661,9 +757,20 @@ Vec3 color(string c){
   static const map<string,Vec3> colors={{"navy",{.10,.15,.28}},{"black",{.065,.073,.105}},{"dark",{.065,.073,.105}},
   {"white",{.93,.94,.97}},{"ivory",{.93,.93,.89}},{"red",{.90,.26,.32}},
   {"bright-red",{.96,.075,.11}},{"blue",{.26,.50,.91}},
+  {"pad-ivory",{.94,.93,.89}},{"pad-black-blue",{.075,.08,.09}},
+  {"pad-black-border",{.045,.047,.052}},{"pad-blue-border",{.10,.42,.95}},
+  {"latch-grey",{.48,.49,.51}},{"latch-red",{.79,.105,.15}},
   {"cyan",{.31,.84,.83}},{"teal",{.22,.76,.72}},{"purple",{.63,.48,.98}},{"pink",{.92,.40,.73}},
   {"steel",{.62,.69,.77}},{"silver",{.75,.77,.83}},{"slate",{.34,.43,.60}},{"wood",{.55,.36,.23}},
-  {"screen",{.075,.35,.48}},{"green",{.32,.81,.55}},{"gold",{.91,.70,.31}}};
+  {"screen",{.075,.35,.48}},{"green",{.32,.81,.55}},{"gold",{.91,.70,.31}},
+  {"graphite-grey",{0.333333333,0.345098039,0.364705882}},
+  {"vintage-cream",{0.909803922,0.874509804,0.792156863}},
+  {"mustard-yellow",{0.835294118,0.674509804,0.262745098}},
+  {"electric-orange",{0.960784314,0.509803922,0.196078431}},
+  {"forest-green",{0.141176471,0.298039216,0.239215686}},
+  {"dark-rosewood",{0.321568627,0.188235294,0.223529412}},
+  {"natural-oak",{0.788235294,0.666666667,0.501960784}}
+};
   auto it=colors.find(c);if(it!=colors.end())return it->second;
   if(c.size()==7&&c[0]=='#')try{return {stoi(c.substr(1,2),nullptr,16)/255.,stoi(c.substr(3,2),nullptr,16)/255.,stoi(c.substr(5,2),nullptr,16)/255.};}catch(...){}
   return {.31,.40,.55};
@@ -1663,6 +1770,21 @@ struct Mesh {
       }
       if(keyLeft>=keyRight)return;
       const double keyW=keyRight-keyLeft,keyD=keyFront-keyBack;
+      // MIDREATION_PHASE3_EDIT5_KEYBED_CLEARANCE_V1
+      // Preserve a real visual/mechanical clearance; never move or resize keys.
+      // Include terminal black notes for nonstandard key counts.
+      const double keySideClearance=2.0;
+      double keyEdgeLeft=keyLeft,keyEdgeRight=keyRight;
+      for(const Part& k:l.parts)if(k.type=="black_key"){
+        keyEdgeLeft=min(keyEdgeLeft,k.x);
+        keyEdgeRight=max(keyEdgeRight,k.x+k.w);
+      }
+      const double leftCheekInner=keyEdgeLeft-keySideClearance;
+      const double rightCheekInner=keyEdgeRight+keySideClearance;
+      // Keep the established exterior edge and widen only towards the keys.
+      // For an unusual terminal black note, retain structural cheek thickness.
+      const double leftCheekOuter=min(keyLeft-9.5,leftCheekInner-6.2);
+      const double rightCheekOuter=max(keyRight+9.5,rightCheekInner+6.2);
       const double lowShellTop=18.7;
       // Lower case is continuous, but does not fill the height below the rear
       // control panel. The keys are mounted a few millimeters above a dark tray.
@@ -1728,7 +1850,7 @@ struct Mesh {
       // Aperture geometry is generated from the actual procedural wheel parts.
       {
         const double podX=x+1.8;
-        const double podRight=keyLeft-3.3;  // joins raised inner keybed cheek
+        const double podRight=leftCheekInner;  // joins raised inner keybed cheek
         // Stage: the ORIGINAL square wheel-pod front may not mask the curved stage edge.
         const double podStart=max(z+1.8,panelFront-5.5);
         // Stage wheel housing stops at the start of the lower exterior nose.
@@ -1816,16 +1938,16 @@ struct Mesh {
                    .45,.08,shade(color("black"),.83));
       // Raised end cheeks and front fallboard lip frame the exposed white keys.
       // Their x/z footprints stay outside the playable key rectangles.
-      roundedPrism(keyLeft-9.5,lowShellTop-1.0,keyBack-1.5,6.2,
+      roundedPrism(leftCheekOuter,lowShellTop-1.0,keyBack-1.5,leftCheekInner-leftCheekOuter,
                    deck-lowShellTop-3.2,keyD+6.5,2.0,1.0,side);
       // MIDREATION_STAGE_PIANO_RIGHT_CHEEK_V9: the former full-height
       // keybed cheek poked through the new convex top-to-front roll.
       // Only Stage tapers its forward end; other styles keep this exact prism.
       if(l.spec.chassisStyle=="stage-piano")
-        stagePianoTaperKeybedCheek(keyRight+3.3,lowShellTop-1.0,keyBack-1.5,
-                                   6.2,deck-lowShellTop-3.2,keyD+6.5,side);
+        stagePianoTaperKeybedCheek(rightCheekInner,lowShellTop-1.0,keyBack-1.5,
+                                   rightCheekOuter-rightCheekInner,deck-lowShellTop-3.2,keyD+6.5,side);
       else
-        roundedPrism(keyRight+3.3,lowShellTop-1.0,keyBack-1.5,6.2,
+        roundedPrism(rightCheekInner,lowShellTop-1.0,keyBack-1.5,rightCheekOuter-rightCheekInner,
                      deck-lowShellTop-3.2,keyD+6.5,2.0,1.0,side);
       // Complete the outer keyboard end cheeks so their rear ends
       // overlap the raised deck. This closes the seam at the keybed sides.
@@ -1835,7 +1957,7 @@ struct Mesh {
       const double jointEnd=min(z+d-4.8,keyFront+6.5);
       const double jointDepth=jointEnd-jointStart;
       if(jointDepth>2.0){
-        const double rightStart=keyRight+3.1;
+        const double rightStart=rightCheekInner-.2; // retain the existing 0.2 mm join overlap
         const double rightWidth=x+w-1.8-rightStart;
         if(rightWidth>1.5)
           if(l.spec.chassisStyle=="stage-piano"){
@@ -2035,8 +2157,8 @@ struct Mesh {
       turnedControl(cx,cz,{{deck+.8*s,r*.59},{deck+1.4*s,r*.66},{deck+2.0*s,r*.66}},shade(dark,1.35));
       const double b=deck+min(h*.28,2.0*s),top=deck+h;
       mat(.48,.35);
-      turnedControl(cx,cz,{{b,r*.66},{b+(top-b)*.13,r*.78},{b+(top-b)*.25,r*.76},
-        {b+(top-b)*.77,r*.71},{b+(top-b)*.88,r*.68},{top,r*.60}},shade(c,.95),64,r*.018);
+      turnedControl(cx,cz,{{b,r*.66},{b+(top-b)*.13,r*.982},{b+(top-b)*.25,r*.96},
+        {b+(top-b)*.77,r*.91},{b+(top-b)*.88,r*.82},{top,r*.68}},shade(c,.95),64,r*.018);
       mat(.82,.23);
       turnedControl(cx,cz,{{top-.16*s,r*.57},{top+.24*s,r*.57},{top+.45*s,r*.51}},shade(silver,.93));
       mat(.0,.46);
@@ -2048,7 +2170,8 @@ struct Mesh {
             {cx+rb*cos(a),deck+.12*s,cz+rb*sin(a)},min(r*.016,.09*s),min(r*.016,.09*s),shade(silver,.85),5);
       }
     }else if(t=="fader"){
-      const double rim=min(1.4,m*.16),slotW=w*.32,slotD=d*.82;
+      const auto fg=faderGeometry(w,d);
+      const double rim=min(1.4,m*.16),slotW=w*.32,slotD=fg.slotD;
       const double y=deck+min(1.35,m*.12),floor=deck+.12*s;
       mat(.76,.32);
       controlFrame(x,deck,z,w,d,y-deck,(w-slotW)*.5,(d-slotD)*.5,shade(steel,.72));
@@ -2057,16 +2180,16 @@ struct Mesh {
       mat(.62,.35);
       cube(cx-slotW*.11,floor+.12*s,z+(d-slotD)*.5,slotW*.22,.14*s,slotD,shade(steel,.62));
       for(int i=0;i<11;++i){
-        double zz=z+d*(.12+.076*i),len=(i%5==0)?.19*w:.11*w;
+        double zz=z+fg.end+fg.travel*i/10.,len=(i%5==0)?.19*w:.11*w;
         double tickD=min(.45,d*.025);
         mat(.0,.58);
         cube(x+rim*.25,y,zz,len,.09*s,tickD,shade(silver,1.04));
         cube(x+w-rim*.25-len,y,zz,len,.09*s,tickD,shade(silver,1.04));
       }
-      const double capW=w*.90,capD=min(d*.42,max(5.,w*.64)),capZ=z+d*.47;
+      const double capW=fg.capW,capD=fg.capD,capZ=cz;
       const double capH=max(3.0*s,min(7.,p.h+1.5)),bottom=y+.90*s;
       mat(.75,.32);
-      cylinder(cx,floor+.12*s,capZ,min(slotW*.29,1.25*s),bottom-floor+.03*s,steel,16);
+      cylinder(cx,floor+.12*s,capZ,fg.shaftR,bottom-floor+.03*s,steel,16);
       mat(.02,.55);
       roundedPrism(cx-capW*.5,bottom,capZ-capD*.5,capW,capH,capD,min(2.5,capD*.22),min(1.3,capH*.27),shade(dark,1.55));
       mat(.06,.40);
@@ -2078,7 +2201,8 @@ struct Mesh {
     }else if(t=="pad"){
       const double rim=m*.065,h=max(2.5*s,p.h),y=deck+.85*s;
       mat(.04,.55);
-      roundedPrism(x,deck,z,w,.90*s,d,m*.12,.24*s,shade(dark,1.24));
+      const Vec3 border=color(padBorder(p.color));
+      roundedPrism(x,deck,z,w,.90*s,d,m*.12,.24*s,border);
       mat(.0,.72);
       roundedPrism(x+rim,y,z+rim,w-2*rim,h,d-2*rim,m*.12,min(h*.30,1.3*s),shade(c,.93));
       // A rounded satin playing surface, without a floating second block.
@@ -2903,21 +3027,34 @@ void svg(const Layout &l,const string &path){
         f<<"<rect x=\""<<px<<"\" y=\"3.5\" width=\"5\" height=\""<<d-7.<<"\" rx=\"1\" fill=\""<<endPanelColor(sideStyle)<<"\"/>\n";
       for(double px:{10.,w-10.})for(double zz:{10.,d-10.})f<<"<circle cx=\""<<px<<"\" cy=\""<<zz<<"\" r=\"1.35\" fill=\"#96a0ae\"/>\n";
     }else if(p.type=="knob"){
-      double r=min(ww,dd)*.43;
+      double r=min(ww,dd)*.5;
       f<<"<circle cx=\""<<cx<<"\" cy=\""<<cz<<"\" r=\""<<r<<"\" fill=\"#313a49\" stroke=\"#9cabbc\" stroke-width=\".9\"/>\n";
       f<<"<circle cx=\""<<cx<<"\" cy=\""<<cz<<"\" r=\""<<r*.68<<"\" fill=\""<<c<<"\" stroke=\"#202d3f\" stroke-width=\".5\"/>\n";
       f<<"<line x1=\""<<cx<<"\" y1=\""<<cz-r*.25<<"\" x2=\""<<cx<<"\" y2=\""<<cz-r*.60<<"\" stroke=\"#ffffff\" stroke-width=\"1.3\"/>\n";
     }else if(p.type=="fader"){
-      f<<"<rect x=\""<<x+ww*.33<<"\" y=\""<<z<<"\" width=\""<<ww*.34<<"\" height=\""<<dd<<"\" rx=\"1.3\" fill=\"#202838\"/>\n";
-      f<<"<rect x=\""<<x-1<<"\" y=\""<<z+dd*.42<<"\" width=\""<<ww+2<<"\" height=\""<<dd*.15<<"\" rx=\"2\" fill=\"#3b4454\" stroke=\"#a4b5c7\" stroke-width=\".5\"/>\n";
-      f<<"<rect x=\""<<x+1<<"\" y=\""<<z+dd*.485<<"\" width=\""<<ww-2<<"\" height=\"1.1\" fill=\""<<c<<"\"/>\n";
-    }else if(p.type=="pad"||p.type=="clicky"||p.type=="button"){
+      const auto fg=faderGeometry(ww,dd);
+      const double slotW=ww*.32,slotZ=cz-fg.slotD*.5;
+      f<<"<rect x=\""<<x<<"\" y=\""<<z<<"\" width=\""<<ww<<"\" height=\""<<dd<<"\" rx=\"1.3\" fill=\"#626c79\"/>\n";
+      f<<"<rect x=\""<<cx-slotW*.5<<"\" y=\""<<slotZ<<"\" width=\""<<slotW<<"\" height=\""<<fg.slotD<<"\" rx=\""<<min(1.3,slotW*.25)<<"\" fill=\"#202838\"/>\n";
+      for(int i=0;i<=10;++i){
+        const double zz=z+fg.end+fg.travel*i/10.,len=ww*(i%5==0?.19:.11);
+        for(double xx:{x+ww*.02,x+ww*.98-len})
+          f<<"<rect x=\""<<xx<<"\" y=\""<<zz<<"\" width=\""<<len<<"\" height=\""<<min(.45,dd*.025)<<"\" fill=\"#c4c9d0\"/>\n";
+      }
+      f<<"<rect x=\""<<cx-fg.capW*.5<<"\" y=\""<<cz-fg.capD*.5<<"\" width=\""<<fg.capW<<"\" height=\""<<fg.capD<<"\" rx=\""<<min(2.,fg.capD*.22)<<"\" fill=\"#3b4454\"/>\n";
+      f<<"<rect x=\""<<cx-fg.capW*.39<<"\" y=\""<<cz-fg.capD*.33<<"\" width=\""<<fg.capW*.78<<"\" height=\""<<fg.capD*.66<<"\" rx=\""<<fg.capD*.15<<"\" fill=\""<<c<<"\"/>\n";
+    }else if(p.type=="pad"){
+      const double m=min(ww,dd),rim=m*.065;
+      f<<"<rect x=\""<<x<<"\" y=\""<<z<<"\" width=\""<<ww<<"\" height=\""<<dd<<"\" rx=\""<<m*.12<<"\" fill=\""<<css(padBorder(p.color))<<"\"/>\n";
+      f<<"<rect x=\""<<x+rim<<"\" y=\""<<z+rim<<"\" width=\""<<ww-2*rim<<"\" height=\""<<dd-2*rim<<"\" rx=\""<<m*.12<<"\" fill=\""<<c<<"\"/>\n";
+    }else if(p.type=="clicky"||p.type=="button"){
       double radius=p.type=="pad"?3.3:2.4;
       f<<"<rect x=\""<<x<<"\" y=\""<<z+1<<"\" width=\""<<ww<<"\" height=\""<<dd<<"\" rx=\""<<radius<<"\" fill=\"#3b4555\"/>\n";
       f<<"<rect x=\""<<x+1<<"\" y=\""<<z<<"\" width=\""<<ww-2<<"\" height=\""<<dd-2<<"\" rx=\""<<radius<<"\" fill=\""<<c<<"\" stroke=\"#ffffff\" stroke-opacity=\".35\"/>\n";
     }else if(p.type=="display"||p.type=="xypad"){
       f<<"<rect x=\""<<x<<"\" y=\""<<z<<"\" width=\""<<ww<<"\" height=\""<<dd<<"\" rx=\"3\" fill=\"#131c2b\" stroke=\"#8799af\"/>\n";
-      f<<"<rect x=\""<<x+4<<"\" y=\""<<z+4<<"\" width=\""<<ww-8<<"\" height=\""<<dd-8<<"\" rx=\"1.6\" fill=\"#123c50\"/>\n";
+      const double inset=p.type=="display"?min(ww,dd)*.075:4.;
+      f<<"<rect x=\""<<x+inset<<"\" y=\""<<z+inset<<"\" width=\""<<ww-2*inset<<"\" height=\""<<dd-2*inset<<"\" rx=\"1.6\" fill=\"#123c50\"/>\n";
       if(p.type=="display")for(int i=0;i<5;i++)f<<"<rect x=\""<<x+9+i*(ww-18)/6<<"\" y=\""<<z+dd*.38<<"\" width=\"2\" height=\""<<dd*.32*(.4+(i%3)*.2)<<"\" fill=\"#59d9dd\"/>\n";
     }else if(p.type=="footswitch"||p.type=="switch"||p.type=="joystick"||p.type=="led"){
       double r=min(ww,dd)*.43;
@@ -2985,7 +3122,11 @@ void json(const Layout &l,const Mesh &mesh,const string &path){
   for(size_t i=0;i<l.parts.size();i++){
     if(i)o<<',';
     auto &p=l.parts[i];
-    o<<"{\"type\":\""<<jsonEscape(p.type)<<"\",\"group\":\""<<jsonEscape(p.group)<<"\",\"x\":"<<p.x<<",\"z\":"<<p.z<<",\"w\":"<<p.w<<",\"d\":"<<p.d<<",\"h\":"<<p.h<<",\"color\":\""<<css(p.color)<<"\"}";
+    o<<"{\"type\":\""<<jsonEscape(p.type)<<"\",\"group\":\""<<jsonEscape(p.group)<<"\",\"x\":"<<p.x<<",\"z\":"<<p.z<<",\"w\":"<<p.w<<",\"d\":"<<p.d<<",\"h\":"<<p.h<<",\"color\":\""<<css(p.color)<<"\"";
+    if(p.type=="knob")o<<",\"diameterMm\":"<<min(p.w,p.d);
+    if(p.type=="fader")o<<",\"travelMm\":"<<faderGeometry(p.w,p.d).travel;
+    if(p.type=="pad")o<<",\"borderColor\":\""<<css(padBorder(p.color))<<"\"";
+    o<<"}";
   }
   o<<"],\"warnings\":[";for(size_t i=0;i<l.warnings.size();i++){if(i)o<<',';o<<'"'<<jsonEscape(l.warnings[i])<<'"';}
   o<<"]}\n";

@@ -49,6 +49,12 @@ main{max-width:1560px;margin:auto;padding:25px 24px 42px;display:grid;grid-templ
   </div>
   <div class="step-screen" id="step-2">
    <h2 class="step-title">Choose your controls</h2><p class="step-intro">Set a quantity and preferred area. Choose “Auto” for intelligent alignment, or pick a row, column, or grid.</p>
+   <!-- MIDREATION_PHASE3_EDIT4_CONTROL_LIMITS_V1 -->
+   <div id="controlBudget" class="tiny-note" style="margin:0 0 14px;background:#f0f8fb" role="status" aria-live="polite">
+    <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap"><strong>Control allowance</strong><strong id="controlBudgetCount">0 / 200 controls</strong></div>
+    <div aria-hidden="true" style="height:6px;background:#dce8ec;border-radius:6px;overflow:hidden;margin:8px 0"><div id="controlBudgetBar" style="height:100%;width:0%;background:#368a9a;border-radius:6px"></div></div>
+    <div id="controlBudgetNote">Piano keys and automatic rear I/O do not count.</div>
+   </div>
    <div id="primaryControls" class="controls-grid"></div>
    <details class="more-controls"><summary>More components (switches, screens, LEDs...)</summary><div id="extraControls" class="controls-grid"></div></details>
    <div class="tiny-note"><strong>Tip:</strong> Give knobs and faders the same count and zone (such as Center) to create paired, left-to-right channel strips. Groups move as a unit when space is tight.</div>
@@ -145,10 +151,10 @@ main{max-width:1560px;margin:auto;padding:25px 24px 42px;display:grid;grid-templ
 const $=id=>document.getElementById(id);
 const zones=[['auto','Auto — best fit'],['top','Top'],['left','Left'],['right','Right'],['center','Center'],['top-left','Top left'],['top-right','Top right'],['bottom','Bottom']];
 const controls=[
- {id:'knobs',name:'Knobs / encoders',glyph:'◉',cmd:'KNOBS',max:96,group:'primary'},
+ {id:'knobs',name:'Knobs / encoders',glyph:'◉',cmd:'KNOBS',max:56,group:'primary'},
  {id:'faders',name:'Faders / sliders',glyph:'☷',cmd:'FADERS',max:48,group:'primary'},
- {id:'buttons',name:'Regular buttons',glyph:'▣',cmd:'BUTTONS',max:64,group:'primary'},
- {id:'clicky',name:'Latch buttons',glyph:'▦',cmd:'BUTTONS',max:64,group:'primary'},
+ {id:'buttons',name:'Regular buttons',glyph:'▣',cmd:'BUTTONS',max:56,group:'primary'},
+ {id:'clicky',name:'Latch buttons',glyph:'▦',cmd:'BUTTONS',max:56,group:'primary'},
  {id:'pads',name:'Drum pads',glyph:'▦',cmd:'PADS',max:64,group:'primary'},
  {id:'displays',name:'Display screens',glyph:'▱',cmd:'DISPLAY',max:4,group:'primary'},
  {id:'switches',name:'Toggle switches',glyph:'⌁',cmd:'SWITCHES',max:24,group:'extra'},
@@ -159,7 +165,15 @@ const controls=[
  {id:'ribbons',name:'Ribbon strips',glyph:'━',cmd:'RIBBON',max:4,group:'extra'},
  {id:'ports',name:'Connections',glyph:'⇄',cmd:'PORTS',max:8,group:'extra'}
 ];
-const palettes=[{name:'Soft navy',value:'navy',hex:'#1a2647'},{name:'Midnight black',value:'black',hex:'#11131b'},{name:'Bright red',value:'bright-red',hex:'#f5131c'},{name:'Cloud white',value:'white',hex:'#edeff7'},{name:'Silver',value:'silver',hex:'#c1c5d4'},{name:'Mint teal',value:'teal',hex:'#38c2b8'},{name:'Lavender',value:'purple',hex:'#a17afa'},{name:'Ocean blue',value:'blue',hex:'#4280e8'},{name:'Warm brown',value:'wood',hex:'#8d5c3b'}];
+const palettes=[{name:'Soft navy',value:'navy',hex:'#1a2647'},{name:'Midnight black',value:'black',hex:'#11131b'},{name:'Bright red',value:'bright-red',hex:'#f5131c'},{name:'Cloud white',value:'white',hex:'#edeff7'},{name:'Silver',value:'silver',hex:'#c1c5d4'},{name:'Mint teal',value:'teal',hex:'#38c2b8'},{name:'Lavender',value:'purple',hex:'#a17afa'},{name:'Ocean blue',value:'blue',hex:'#4280e8'},{name:'Warm brown',value:'wood',hex:'#8d5c3b'},
+ {name:'Graphite grey',value:'graphite-grey',hex:'#55585d'},
+ {name:'Vintage cream',value:'vintage-cream',hex:'#e8dfca'},
+ {name:'Mustard yellow',value:'mustard-yellow',hex:'#d5ac43'},
+ {name:'Electric orange',value:'electric-orange',hex:'#f58232'},
+ {name:'Deep forest green',value:'forest-green',hex:'#244c3d'},
+ {name:'Dark rosewood',value:'dark-rosewood',hex:'#523039'},
+ {name:'Natural oak',value:'natural-oak',hex:'#c9aa80'}
+];
 const profiles={
  board:{knobs:12,faders:12,buttons:16,pads:16,displays:2,clicky:10,footswitches:0,leds:0,switches:0},
  'keyboard-synth':{knobs:12,faders:12,buttons:16,pads:16,displays:2,clicky:10,footswitches:0,leds:0,switches:0},
@@ -170,7 +184,7 @@ function createControls(){
  for(const c of controls){
   const card=document.createElement('div');card.className='control-card';
   const head=document.createElement('div');head.className='control-head';head.innerHTML=`<span class="control-symbol">${c.glyph}</span>${c.name}`;card.append(head);
-  const f1=document.createElement('div');f1.className='field';const l1=document.createElement('label');l1.htmlFor='count-'+c.id;l1.textContent='How many?';
+  const f1=document.createElement('div');f1.className='field';const l1=document.createElement('label');l1.htmlFor='count-'+c.id;l1.textContent=`How many? (max ${c.max})`;
   const input=document.createElement('input');input.type='number';input.id='count-'+c.id;input.min='0';input.max=String(c.max);input.step='1';input.value='0';input.addEventListener('input',syncGrammar);f1.append(l1,input);
   const f2=document.createElement('div');f2.className='field';const l2=document.createElement('label');l2.htmlFor='zone-'+c.id;l2.textContent='Preferred position';
   const sel=document.createElement('select');sel.id='zone-'+c.id;sel.className='select';for(const [value,name] of zones){const option=document.createElement('option');option.value=value;option.textContent=name;sel.append(option);}sel.addEventListener('change',syncGrammar);f2.append(l2,sel);
@@ -190,6 +204,23 @@ function createControls(){
     const opt=document.createElement('option');opt.value=value;opt.textContent=label;spacing.append(opt);
    }
    spacing.addEventListener('change',syncGrammar);f4.append(l4,spacing);card.append(f4);
+  }
+  // MIDREATION_PHASE3_EDIT4_COMPONENTS_V1
+  // MIDREATION_PHASE3_EDIT4_DISPLAY_BUTTONS_V1
+  const componentOptions={
+   knobs:{label:'Knob diameter',choices:[['12','12 mm'],['18','18 mm'],['25','25 mm']],default:'12'},
+   faders:{label:'Fader travel',choices:[['30','30 mm'],['45','45 mm'],['60','60 mm']],default:'45'},
+   pads:{label:'Pad finish',choices:[['ivory-black','Off-white / black border'],['black-blue','Black / blue border']],default:'ivory-black'},
+   clicky:{label:'Latch color',choices:[['grey','Grey'],['red','Red']],default:'grey'},
+   buttons:{label:'Button color',choices:[['cyan','Cyan'],['black','Black']],default:'cyan'},
+   displays:{label:'Display size',choices:[['small','Small — 62 × 37 mm (~2.5 in screen)'],['medium','Medium — 94 × 49 mm (~3.8 in screen)'],['large','Large — 120 × 67 mm (~4.9 in screen)']],default:'medium'}
+  }[c.id];
+  if(componentOptions){
+   const field=document.createElement('div');field.className='field';
+   const label=document.createElement('label');label.htmlFor='component-option-'+c.id;label.textContent=componentOptions.label;
+   const choice=document.createElement('select');choice.id=label.htmlFor;choice.className='select';
+   for(const [value,name] of componentOptions.choices){const option=document.createElement('option');option.value=value;option.textContent=name;option.defaultSelected=value===componentOptions.default;choice.append(option);}
+   choice.value=componentOptions.default;choice.addEventListener('change',syncGrammar);field.append(label,choice);card.append(field);
   }
   $(c.group==='primary'?'primaryControls':'extraControls').append(card);
  }
@@ -238,7 +269,7 @@ function setProfile(type){
  $('synthPanelOptions').hidden=type!=='keyboard-synth';
  $('synthPanelNote').hidden=type!=='keyboard-synth';
  updateChassisArchitectureUI();
- for(const c of controls){$('count-'+c.id).value=profiles[type][c.id]||0;$('zone-'+c.id).value='auto';if($('layout-'+c.id))$('layout-'+c.id).value='auto';if($('spacing-'+c.id))$('spacing-'+c.id).value='';}
+ for(const c of controls){$('count-'+c.id).value=profiles[type][c.id]||0;$('zone-'+c.id).value='auto';if($('layout-'+c.id))$('layout-'+c.id).value='auto';if($('spacing-'+c.id))$('spacing-'+c.id).value='';const option=$('component-option-'+c.id);if(option)option.value=Array.from(option.options).find(o=>o.defaultSelected).value;}
  // MIDREATION_DEFAULT_PRIMARY_CONTROLS_V1
  // Shared starting layout for desktop and keyboard controllers; foot stays unchanged.
  if(type==='board'||type==='keyboard-synth'){
@@ -278,13 +309,63 @@ function buildSpec(){
    cmd+=` zone=${$('zone-'+c.id).value}`;
    if($('layout-'+c.id)&&$('layout-'+c.id).value!=='auto')cmd+=` layout=${$('layout-'+c.id).value}`;
    if($('spacing-'+c.id)&&$('spacing-'+c.id).value)cmd+=` spacing=${$('spacing-'+c.id).value}`;
-   if(c.id==='displays')cmd+=` size=medium`;
+   if(c.id==='knobs')cmd+=` diameter=${$('component-option-knobs').value}`;
+   if(c.id==='faders')cmd+=` travel=${$('component-option-faders').value}`;
+   if(c.id==='pads')cmd+=` finish=${$('component-option-pads').value}`;
+   if(c.id==='clicky')cmd+=` latch_color=${$('component-option-clicky').value}`;
+   if(c.id==='buttons')cmd+=` regular_color=${$('component-option-buttons').value}`;
+   if(c.id==='displays')cmd+=` size=${$('component-option-displays').value}`;
    lines.push(cmd);
  }
  if($('pitch').checked||$('mod').checked)lines.push(`WHEELS pitch=${$('pitch').checked?1:0} mod=${$('mod').checked?1:0}`);
  return lines.join('\n')+'\n';
 }
-function syncGrammar(){if(!$('useCustom').checked)$('grammar').value=buildSpec();}
+// MIDREATION_PHASE3_EDIT4_CONTROL_LIMITS_V1
+function instrumentControlLimit(keys){
+ if(keys<=0)return 200;
+ if(keys<=25)return 64;
+ if(keys<=37)return 80;
+ if(keys<=49)return 100;
+ if(keys<=61)return 128;
+ if(keys<=73)return 150;
+ if(keys<=76)return 160;
+ return 200;
+}
+function guidedControlBudget(){
+ const keys=selectedType==='keyboard-synth'?Number($('keys').value):0;
+ const limit=instrumentControlLimit(keys);
+ let total=Number($('pitch').checked)+Number($('mod').checked);
+ let invalid='';
+ for(const c of controls){
+  const raw=$('count-'+c.id).value;
+  const n=Number(raw);
+  if(!Number.isInteger(n)||n<0||n>c.max){
+   if(!invalid)invalid=`Enter 0–${c.max} for ${c.name}.`;
+  }
+  if(Number.isFinite(n)&&n>0)total+=n;
+ }
+ return {limit,total,invalid};
+}
+function updateControlBudget(){
+ const b=guidedControlBudget();
+ const count=$('controlBudgetCount'), note=$('controlBudgetNote'), bar=$('controlBudgetBar');
+ const custom=$('useCustom').checked;
+ const over=b.total>b.limit;
+ count.textContent=`${b.total} / ${b.limit} controls`;
+ bar.style.width=`${Math.min(100,Math.max(0,b.total/b.limit*100))}%`;
+ bar.style.background=over||b.invalid?'#bb343c':'#368a9a';
+ count.style.color=over||b.invalid?'#a52730':'';
+ note.textContent=custom?'Advanced mode: the generator validates your edited grammar. The counter reflects the guided selections only.':
+  b.invalid?b.invalid:over?`Over the limit by ${b.total-b.limit}. Reduce quantities before generating.`:
+  `${b.limit-b.total} remaining. Piano keys and automatic rear I/O do not count.`;
+ note.style.color=!custom&&(over||b.invalid)?'#a52730':'';
+}
+function validateGuidedControlBudget(){
+ const b=guidedControlBudget();
+ if(b.invalid)throw new Error(b.invalid);
+ if(b.total>b.limit)throw new Error(`Total control limit is ${b.limit}; ${b.total} selected. Reduce the number of controls.`);
+}
+function syncGrammar(){updateControlBudget();if(!$('useCustom').checked)$('grammar').value=buildSpec();}
 function gotoStep(step){currentStep=Math.max(1,Math.min(3,step));for(let i=1;i<=3;i++){$('step-'+i).classList.toggle('active',i===currentStep);const tab=document.querySelector(`[data-step="${i}"]`);tab.classList.toggle('active',i===currentStep);tab.classList.toggle('done',i<currentStep);tab.setAttribute('aria-current',i===currentStep?'step':'false');}
  $('back').style.visibility=currentStep===1?'hidden':'visible';$('next').textContent=currentStep===1?'Choose controls →':currentStep===2?'Choose appearance →':'Generate my design →';
  if(currentStep===3)syncGrammar();
@@ -298,7 +379,7 @@ async function generate(){
  try{
   const spec=$('useCustom').checked?$('grammar').value:buildSpec();
   if(!$('useCustom').checked)$('grammar').value=spec;
-  for(const c of controls){const n=Number($('count-'+c.id).value);if(!Number.isInteger(n)||n<0||n>c.max)throw new Error(`Enter 0–${c.max} for ${c.name}.`);}
+  if(!$('useCustom').checked)validateGuidedControlBudget();
   if(!$('useCustom').checked && selectedType==='keyboard-synth' && $('controlDeckSize').value==='custom'){
     const raw=$('customControlDeckDepth').value.trim();
     const mm=Number(raw);
@@ -322,6 +403,7 @@ function show(index){
  $('svgView').src=r.svg;viewer.load(m,r.obj).catch(err=>{$('status').classList.add('error');$('status').textContent='3D preview: '+err.message+' (OBJ export is still available).';});if(mode==='2d')$('svgView').style.display='block';if(Array.isArray(m.warnings)&&m.warnings.length)$('status').textContent='Placement notes: '+m.warnings.join(' ');
 }
 createControls();createPalette();setProfile('board');gotoStep(1);
+$('useCustom').addEventListener('change',updateControlBudget);
 for(const b of document.querySelectorAll('[data-type]'))b.onclick=()=>setProfile(b.dataset.type);
 for(const b of document.querySelectorAll('[data-step]'))b.onclick=()=>gotoStep(Number(b.dataset.step));
 $('back').onclick=()=>gotoStep(currentStep-1);$('next').onclick=()=>currentStep===3?generate():gotoStep(currentStep+1);
@@ -611,6 +693,24 @@ function installPresentationTools(viewer){
  btn('−',()=>{if(activate())viewer.zoom(1.2);},'Zoom out');btn('+',()=>{if(activate())viewer.zoom(1/1.2);},'Zoom in');btn('Fit',()=>{if(activate())viewer.fitView();},'Fit entire instrument without changing orientation');
  const save=btn('Save PNG',()=>{if(!activate()){hint.textContent='Generate a 3D model first.';return;}try{viewer.savePNG();hint.textContent='PNG export requested.';}catch(e){hint.textContent='PNG export: '+e.message;}},'Capture current view at up to 4096 pixels on the long edge');
  const hint=document.createElement('span');hint.className='muted';hint.style.cssText='flex-basis:100%;font-size:11px';hint.setAttribute('role','status');hint.textContent='Drag to orbit · Shift + drag or right-drag to pan · Scroll to zoom';bar.append(hint);host.after(bar);
+ // MIDREATION_PHASE3_EDIT4_ALLOWANCE_POSITION_V1
+ // Move the existing live allowance (do not create a second counter).
+ const allowance=document.getElementById('controlBudget');
+ if(allowance){
+   const tools=document.createElement('div');
+   tools.id='presentationToolControls';
+   tools.style.cssText='display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:1 1 430px;min-width:0';
+   while(bar.firstChild)tools.appendChild(bar.firstChild);
+   bar.style.alignItems='center';
+   bar.style.columnGap='16px';
+   bar.appendChild(tools);
+   allowance.style.margin='0 0 0 auto';
+   allowance.style.flex='1 1 260px';
+   allowance.style.minWidth='min(100%, 230px)';
+   allowance.style.maxWidth='330px';
+   allowance.style.boxSizing='border-box';
+   bar.appendChild(allowance);
+ }
  if(!viewer.gl){for(const el of bar.querySelectorAll('button,select'))el.disabled=true;hint.textContent='3D preview unavailable on this browser.';}
 }
 installPresentationTools(viewer);

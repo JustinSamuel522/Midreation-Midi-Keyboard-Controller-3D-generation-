@@ -55,6 +55,26 @@ main{max-width:1560px;margin:auto;padding:25px 24px 42px;display:grid;grid-templ
     <div aria-hidden="true" style="height:6px;background:#dce8ec;border-radius:6px;overflow:hidden;margin:8px 0"><div id="controlBudgetBar" style="height:100%;width:0%;background:#368a9a;border-radius:6px"></div></div>
     <div id="controlBudgetNote">Piano keys and automatic rear I/O do not count.</div>
    </div>
+   <!-- MIDREATION_PHASE3_EDIT6_WHEELS_V1 -->
+   <div class="control-card" style="margin-bottom:12px">
+    <div class="control-head"><span class="control-symbol">◒</span>Pitch bend / Modulation</div>
+    <div class="field-row">
+     <div class="toggle-row"><input type="checkbox" id="pitch" /><label for="pitch" style="margin:0">Pitch bend</label></div>
+     <div class="toggle-row"><input type="checkbox" id="mod" /><label for="mod" style="margin:0">Modulation</label></div>
+    </div>
+    <div class="field-row">
+     <div class="field"><label for="wheelPlacement">Section placement</label><select class="select" id="wheelPlacement">
+      <option value="top-left-flush">Top-left flush</option>
+      <option value="left-strip-horizontal" selected>Left strip — horizontal</option>
+      <option value="bottom-left-flush">Bottom-left flush</option>
+      <option value="left-strip-vertical">Left strip — vertical</option>
+     </select></div>
+     <div class="field"><label for="wheelStyle">Wheel style</label><select class="select" id="wheelStyle">
+      <option value="standard" selected>Standard wheel</option><option value="thin">Thin wheel</option><option value="metallic">Metallic wheel</option>
+     </select></div>
+    </div>
+    <p class="small muted" style="margin:0">Flush positions use the main control deck. Left-strip positions use a dedicated housing beside the keys. Each selected wheel counts toward the control allowance.</p>
+   </div>
    <div id="primaryControls" class="controls-grid"></div>
    <details class="more-controls"><summary>More components (switches, screens, LEDs...)</summary><div id="extraControls" class="controls-grid"></div></details>
    <div class="tiny-note"><strong>Tip:</strong> Give knobs and faders the same count and zone (such as Center) to create paired, left-to-right channel strips. Groups move as a unit when space is tight.</div>
@@ -73,7 +93,7 @@ main{max-width:1560px;margin:auto;padding:25px 24px 42px;display:grid;grid-templ
      <div class="field" id="panelAngleField" hidden><label for="panelAngle">Hinged panel angle</label>
        <select class="select" id="panelAngle"><option value="18">18° — gently raised</option><option value="30" selected>30° — synth console</option><option value="50">50° — steep / upright</option></select></div>
    </div>
-   <p id="synthPanelNote" class="small muted" style="margin-top:7px" hidden>The angled upper panel and its controls rise together. The keybed and wheel housing remain fixed.</p>
+   <p id="synthPanelNote" class="small muted" style="margin-top:7px" hidden>The angled upper panel and its controls rise together, including flush wheels. The keybed and dedicated side wheel housing remain fixed.</p>
    <!-- MIDREATION_PHASE3B_MODERN_WORKSTATION_V1 -->
    <div id="chassisStyleOptions" class="field" hidden style="margin-top:12px">
      <label for="chassisStyle">Chassis style</label>
@@ -94,7 +114,7 @@ main{max-width:1560px;margin:auto;padding:25px 24px 42px;display:grid;grid-templ
        <option value="medium" selected>Medium — 24 mm lift</option>
        <option value="high">High — 40 mm lift</option>
      </select>
-     <p class="small muted">A physical raised control console; the keybed and wheels stay at their normal height.</p>
+     <p class="small muted">A physical raised control console; the keybed and dedicated side wheels stay at their normal height. Flush wheels follow the raised console.</p>
    </div>
    <!-- MIDREATION_PHASE3_DECK_SIZING_V5 -->
    <div id="controlDeckOptions" hidden style="margin-top:14px">
@@ -128,8 +148,6 @@ main{max-width:1560px;margin:auto;padding:25px 24px 42px;display:grid;grid-templ
    <p class="small muted" style="margin-top:5px">Adds the same instrument branding to the exterior back, on the left when viewed from behind. Automatically fits the available rear surface; the top logo is unchanged.</p>
    <div class="field-row"><div class="field"><label for="layoutOptions">Design alternatives</label><select class="select" id="layoutOptions"><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option></select></div><div class="field"><label for="seed">Variation number</label><input type="number" id="seed" min="0" max="1000000" value="7" /></div></div>
    <div class="field-row"><div class="field"><label for="width">Body width (mm)</label><input type="number" id="width" min="180" max="4000" placeholder="Auto" /></div><div class="field"><label for="depth">Body depth (mm)</label><input type="number" id="depth" min="130" max="1800" placeholder="Auto" /></div></div>
-   <div class="toggle-row"><input type="checkbox" id="pitch" /><label for="pitch" style="margin:0">Include a pitch-bend wheel</label></div>
-   <div class="toggle-row"><input type="checkbox" id="mod" /><label for="mod" style="margin:0">Include a modulation wheel</label></div>
    <div class="tiny-note">Leave dimensions blank for a compact, centered enclosure. Keyboards start near 265 mm deep and can grow to fit more controls. Specify either dimension to lock it.</div>
   </div>
  </div>
@@ -281,6 +299,7 @@ function setProfile(type){
  }
  if(type==='foot'){$('zone-footswitches').value='bottom';$('zone-displays').value='top';$('primaryControls').prepend($('count-footswitches').closest('.control-card'));}else{$('extraControls').prepend($('count-footswitches').closest('.control-card'));}
  $('pitch').checked=type==='keyboard-synth';$('mod').checked=type==='keyboard-synth';
+ $('wheelPlacement').value=type==='keyboard-synth'?'left-strip-horizontal':'top-left-flush';$('wheelStyle').value='standard';
  $('width').value='';$('depth').value='';syncGrammar();
 }
 function createPalette(){for(const p of palettes){const b=document.createElement('button');b.className='swatch';b.style.setProperty('--swatch',p.hex);b.title=p.name;b.type='button';b.setAttribute('aria-label',p.name);b.dataset.color=p.value;b.onclick=()=>{selectedColor=p.value;document.querySelectorAll('.swatch').forEach(s=>s.classList.toggle('selected',s===b));$('colorLabel').textContent=p.name;syncGrammar();};$('palette').append(b);}document.querySelector('[data-color="navy"]').click();}
@@ -317,7 +336,7 @@ function buildSpec(){
    if(c.id==='displays')cmd+=` size=${$('component-option-displays').value}`;
    lines.push(cmd);
  }
- if($('pitch').checked||$('mod').checked)lines.push(`WHEELS pitch=${$('pitch').checked?1:0} mod=${$('mod').checked?1:0}`);
+ if($('pitch').checked||$('mod').checked)lines.push(`WHEELS pitch=${$('pitch').checked?1:0} mod=${$('mod').checked?1:0} placement=${$('wheelPlacement').value} style=${$('wheelStyle').value}`);
  return lines.join('\n')+'\n';
 }
 // MIDREATION_PHASE3_EDIT4_CONTROL_LIMITS_V1
@@ -365,7 +384,13 @@ function validateGuidedControlBudget(){
  if(b.invalid)throw new Error(b.invalid);
  if(b.total>b.limit)throw new Error(`Total control limit is ${b.limit}; ${b.total} selected. Reduce the number of controls.`);
 }
-function syncGrammar(){updateControlBudget();if(!$('useCustom').checked)$('grammar').value=buildSpec();}
+function updateWheelOptions(){
+ const placement=$('wheelPlacement'),style=$('wheelStyle'),keyboard=selectedType==='keyboard-synth';
+ for(const option of placement.options)option.disabled=!keyboard&&option.value.startsWith('left-strip-');
+ if(!keyboard&&placement.value.startsWith('left-strip-'))placement.value='top-left-flush';
+ placement.disabled=style.disabled=!$('pitch').checked&&!$('mod').checked;
+}
+function syncGrammar(){updateWheelOptions();updateControlBudget();if(!$('useCustom').checked)$('grammar').value=buildSpec();}
 function gotoStep(step){currentStep=Math.max(1,Math.min(3,step));for(let i=1;i<=3;i++){$('step-'+i).classList.toggle('active',i===currentStep);const tab=document.querySelector(`[data-step="${i}"]`);tab.classList.toggle('active',i===currentStep);tab.classList.toggle('done',i<currentStep);tab.setAttribute('aria-current',i===currentStep?'step':'false');}
  $('back').style.visibility=currentStep===1?'hidden':'visible';$('next').textContent=currentStep===1?'Choose controls →':currentStep===2?'Choose appearance →':'Generate my design →';
  if(currentStep===3)syncGrammar();
@@ -407,7 +432,7 @@ $('useCustom').addEventListener('change',updateControlBudget);
 for(const b of document.querySelectorAll('[data-type]'))b.onclick=()=>setProfile(b.dataset.type);
 for(const b of document.querySelectorAll('[data-step]'))b.onclick=()=>gotoStep(Number(b.dataset.step));
 $('back').onclick=()=>gotoStep(currentStep-1);$('next').onclick=()=>currentStep===3?generate():gotoStep(currentStep+1);
-for(const id of ['keys','keyAction','width','depth','pitch','mod','panelAngle'])$(id).addEventListener('change',syncGrammar);
+for(const id of ['keys','keyAction','width','depth','pitch','mod','wheelPlacement','wheelStyle','panelAngle'])$(id).addEventListener('change',syncGrammar);
 $('synthPanel').addEventListener('change',()=>{updatePanelAngleAvailability();syncGrammar();});
 $('controlDeckSize').addEventListener('change',()=>{updateControlDeckSizeState();syncGrammar();});
 $('chassisStyle').addEventListener('change',()=>{updateChassisArchitectureUI();syncGrammar();});

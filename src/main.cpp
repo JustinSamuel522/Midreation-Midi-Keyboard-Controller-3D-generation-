@@ -99,8 +99,22 @@ struct Spec {
   bool printLabels=true;
   vector<Group> groups;
   int pitch=0,mod=0;
+  string wheelPlacement="auto",wheelStyle="standard";
   vector<string> advisories;
 };
+
+
+// MIDREATION_PHASE3_EDIT6_WHEELS_V1
+constexpr double WHEEL_WIDTH=24., WHEEL_DEPTH=34., WHEEL_GAP=4., WHEEL_RADIUS=12.;
+constexpr double WHEEL_RECESS=16., WHEEL_SLOT_DEPTH=28.;
+double wheelGripWidth(const Spec& s){return s.wheelStyle=="thin"?5.:10.;}
+double wheelSlotWidth(const Spec& s){return wheelGripWidth(s)+4.;}
+bool wheelStrip(const Spec& s){
+  return s.keys>0 && (s.wheelPlacement=="left-strip-horizontal" || s.wheelPlacement=="left-strip-vertical");
+}
+bool flushKeyboardWheels(const Spec& s){return s.keys>0 && s.pitch+s.mod>0 && !wheelStrip(s);}
+double keybedLeftMargin(const Spec& s){return s.pitch+s.mod>0?(wheelStrip(s)?80.:12.):24.;}
+double keybedRightMargin(const Spec& s){return flushKeyboardWheels(s)?12.:20.;}
 
 // Shared mounting plane for the white keys and their supporting tray.
 bool isUnweightedKeybed(const string& action){
@@ -213,7 +227,9 @@ Spec parse(const string&path){
         }
         s.keyColor=get(a,"color",s.keyColor);
       } else if(cmd=="wheels"){
-        s.pitch=getInt(a,"pitch",s.pitch);s.mod=getInt(a,"mod",s.mod);positive(s.pitch,"Pitch wheels");positive(s.mod,"Mod wheels");
+        s.pitch=getInt(a,"pitch",s.pitch);s.mod=getInt(a,"mod",s.mod);
+        s.wheelPlacement=get(a,"placement",s.wheelPlacement);s.wheelStyle=get(a,"style",s.wheelStyle);
+        if(s.pitch<0||s.pitch>1||s.mod<0||s.mod>1)throw runtime_error("Pitch and mod wheel counts must each be 0 or 1");
       } else {
         string type,zone="auto",color="";int count=0,cols=0;
         double w=0,d=0,h=0,space=8;
@@ -344,6 +360,14 @@ Spec parse(const string&path){
   if(s.manufacturing!="standard"&&s.manufacturing!="precision")
     throw runtime_error("manufacturing must be standard or precision");
   if(s.keys<0||s.keys>88)throw runtime_error("Key count must be 0..88");
+  if(s.wheelPlacement=="auto")s.wheelPlacement=s.keys?"left-strip-vertical":"bottom-left-flush";
+  if(s.wheelPlacement!="top-left-flush"&&s.wheelPlacement!="bottom-left-flush"&&
+     s.wheelPlacement!="left-strip-horizontal"&&s.wheelPlacement!="left-strip-vertical")
+    throw runtime_error("Unsupported wheel placement");
+  if(s.wheelStyle!="standard"&&s.wheelStyle!="thin"&&s.wheelStyle!="metallic")
+    throw runtime_error("Wheel style must be standard, thin or metallic");
+  if(!s.keys&&(s.pitch+s.mod)>0&&s.wheelPlacement.find("left-strip-")==0)
+    throw runtime_error("Left-strip wheel placement requires a keyboard; choose a flush placement");
   validateControlBudget(s);
   if(s.tilt<-20||s.tilt>25)throw runtime_error("Tilt must be from -20 to 25 degrees");
   if(s.caseRadius<2||s.caseRadius>25)throw runtime_error("corner_radius must be 2..25 mm");
@@ -351,10 +375,10 @@ Spec parse(const string&path){
   if(s.fixedWidth && (s.width<180||s.width>4000))throw runtime_error("Width must be 180..4000 mm");
   if(s.fixedDepth && (s.depth<130||s.depth>1800))throw runtime_error("Depth must be 130..1800 mm");
   if(!s.fixedWidth)s.width=(s.keys?
-      max(340.,keyboardWhiteCount(s.keys)*WHITE_KEY_PITCH-WHITE_KEY_GAP+((s.pitch+s.mod)?80.:24.)+20.):
+      max(340.,keyboardWhiteCount(s.keys)*WHITE_KEY_PITCH-WHITE_KEY_GAP+keybedLeftMargin(s)+keybedRightMargin(s)):
       (s.kind.find("foot")!=string::npos?360.:420.));
   if(s.keys){
-    const double minWidth=keyboardWhiteCount(s.keys)*WHITE_KEY_PITCH-WHITE_KEY_GAP+((s.pitch+s.mod)?80.:24.)+20.;
+    const double minWidth=keyboardWhiteCount(s.keys)*WHITE_KEY_PITCH-WHITE_KEY_GAP+keybedLeftMargin(s)+keybedRightMargin(s);
     if(s.fixedWidth && s.width+1e-6<minWidth)
       throw runtime_error("Body width too small for full-size keybed; increase width to at least "+to_string((int)ceil(minWidth))+" mm");
     // Fixed depth remains a real constraint; never silently shorten the keys.
@@ -414,10 +438,10 @@ struct Layout {
     double x=0,z=0,d=0;
     if(spec.keys){
       const int n=spec.keys;
-      const double side=(spec.pitch+spec.mod)?80.:24.;
+      const double side=keybedLeftMargin(spec);
       const int whites=keyboardWhiteCount(n);
       const double span=whites*WHITE_KEY_PITCH-WHITE_KEY_GAP;
-      const double spare=spec.width-side-20.-span;
+      const double spare=spec.width-side-keybedRightMargin(spec)-span;
       if(spare < -.001)throw runtime_error("Body width too small for full-size keybed; increase width");
       x=side+max(0.,spare)*.5;
       d=keyboardKeyDepth(spec);
@@ -443,16 +467,44 @@ struct Layout {
         }
       }
     }
-    int wheelCount=spec.pitch+spec.mod;
+    const int wheelCount=spec.pitch+spec.mod;
     if(wheelCount){
-      double wz=spec.keys?z+min(15.,d*.08):spec.depth-52;
-      double wh=spec.keys?min(29.,(d-30.)/max(1,wheelCount)):31.;
-      for(int i=0;i<wheelCount;i++){
-        double xx=spec.keys?x-61.:19+i*43;
-        double zz=spec.keys?wz+i*(wh+10):wz;
-        if(zz+wh>spec.depth-10||xx+35>spec.width-10)throw runtime_error("Wheel area too small");
-        used.push_back({xx,zz,35,wh});
-        add("wheel","wheels",i<spec.pitch?"cyan":"purple",xx,zz,35,wh,12);
+      const bool strip=wheelStrip(spec),vertical=strip&&spec.wheelPlacement=="left-strip-vertical";
+      const double bw=vertical?WHEEL_WIDTH:wheelCount*WHEEL_WIDTH+(wheelCount-1)*WHEEL_GAP;
+      const double bd=vertical?wheelCount*WHEEL_DEPTH+(wheelCount-1)*WHEEL_GAP:WHEEL_DEPTH;
+      double wx=margin+5.,wz=0.;
+      if(strip){
+        double edge=x;
+        for(const Part& k:parts)if(k.type=="white_key"||k.type=="black_key")edge=min(edge,k.x);
+        // Center the entire bank in the dedicated left pod. Never shrink a wheel.
+        wx=(1.8+edge-2.-bw)*.5;
+        wz=z+min(15.,d*.08);
+        // MIDREATION_PHASE3_EDIT6_HORIZONTAL_POSITION_V2
+        // Align the front edges of the horizontal wheel surrounds with the
+        // PLAYER-facing black-key tips. Leave vertical placement unchanged.
+        if(spec.wheelPlacement=="left-strip-horizontal"){
+          double blackFront=z+spec.keybedOverhang+BLACK_KEY_LENGTH;
+          for(const Part& k:parts)if(k.type=="black_key")
+            blackFront=max(blackFront,k.z+k.d);
+          // The visible surround extends 0.65 mm beyond the slot.
+          wz=blackFront-bd*.5-WHEEL_SLOT_DEPTH*.5-.65;
+        }
+        if(wx<4. || wx+bw>edge-4. || wz+bd>spec.depth-16.)
+          throw runtime_error("Left wheel strip cannot fit the selected wheels");
+      }else{
+        // Reserve one rectangular bank before any other controls are packed.
+        // Keep clear of the Modern Workstation rear roll and the keybed cover.
+        const double rear=(spec.keys&&spec.chassisStyle=="modern-workstation")?28.:margin+5.;
+        const double front=topLimit()-margin;
+        wz=spec.wheelPlacement=="bottom-left-flush"?front-bd:rear;
+        if(wx+bw>spec.width-margin || wz<rear-1e-6 || wz+bd>front+1e-6)
+          throw runtime_error("Wheel bank cannot fit on the control deck; increase deck depth or width");
+      }
+      used.push_back({wx,wz,bw,bd});
+      for(int i=0;i<wheelCount;++i){
+        const double xx=wx+(vertical?0.:i*(WHEEL_WIDTH+WHEEL_GAP));
+        const double zz=wz+(vertical?i*(WHEEL_DEPTH+WHEEL_GAP):0.);
+        add("wheel","wheels",i<spec.pitch?"cyan":"purple",xx,zz,WHEEL_WIDTH,WHEEL_DEPTH,WHEEL_RADIUS-2.5);
       }
     }
   }
@@ -611,7 +663,7 @@ struct Layout {
   // geometry and spacing, then pack the banks into centered, balanced rows.
   // Explicit placement zones, foot controllers and keybeds keep their own solver.
   void fitAutoBoard(){
-    if(spec.kind!="board" || spec.keys>0 || spec.groups.empty())return;
+    if(spec.kind!="board" || spec.keys>0 || spec.groups.empty() || spec.pitch+spec.mod>0)return;
     for(const auto& g:spec.groups)if(g.zone!="auto")return;
 
     struct Block {
@@ -745,7 +797,8 @@ struct Layout {
       catch(const runtime_error&){
         if(spec.fixedWidth&&spec.fixedDepth)throw;
         if(attempt==13)throw;
-        if(!spec.fixedWidth)spec.width=min(4000.,spec.width+max(45.,spec.width*.085));
+        if(flushKeyboardWheels(spec)&&spec.fixedDepth)throw;
+        if(!spec.fixedWidth&&!flushKeyboardWheels(spec))spec.width=min(4000.,spec.width+max(45.,spec.width*.085));
         if(!spec.fixedDepth)spec.depth=min(1800.,spec.depth+max(30.,spec.depth*.11));
       }
     }
@@ -997,7 +1050,7 @@ struct Mesh {
   }
   // Vertically mounted wheel: unlike an upright knob, the curved tread rotates
   // in the Y-Z plane. Upper half visibly emerges from its recessed well.
-  void verticalWheel(double cx,double centerY,double cz,double radius,double thickness,Vec3 col){
+  void verticalWheel(double cx,double centerY,double cz,double radius,double thickness,Vec3 col,bool metallic=false){
     const int segments=48;
     double x0=cx-thickness*.5,x1=cx+thickness*.5;
     for(int i=0;i<segments;i++){
@@ -1011,7 +1064,7 @@ struct Mesh {
       double a=2*PI*i/18;
       Vec3 a0{x0-.1,centerY+sin(a)*(radius+.23),cz+cos(a)*(radius+.23)};
       Vec3 b0{x1+.1,a0.y,a0.z};
-      rod(a0,b0,.32,.32,shade(col,1.32),6);
+      rod(a0,b0,metallic?.21:.32,metallic?.21:.32,metallic?shade(color("steel"),.60):shade(col,1.32),6);
     }
   }
   // MIDREATION_RECESSED_KEYBED_V2
@@ -1864,15 +1917,15 @@ struct Mesh {
                        3.4,1.15,shade(c,.98));
 
           vector<Rect> wells;
-          for(const Part &wheel:l.parts)if(wheel.type=="wheel"){
+          for(const Part &wheel:l.parts)if(wheel.type=="wheel"&&wheelStrip(l.spec)){
             // Wheel opening is narrower than its mounting area so each wheel
             // has a solid surround rather than a disconnected shallow shelf.
-            const double slotW=min(wheel.w-3.0,max(14.0,wheel.w*.68));
+            const double slotW=wheelSlotWidth(l.spec);
             const double xa=max(podX+2.2,wheel.x+wheel.w*.5-slotW*.5);
             const double xb=min(podRight-2.2,wheel.x+wheel.w*.5+slotW*.5);
-            const double za=max(podStart+2.0,wheel.z+2.0);
-            const double zb=min(podEnd-2.0,wheel.z+wheel.d-2.0);
-            if(xb-xa>8.0 && zb-za>8.0)wells.push_back({xa,za,xb-xa,zb-za});
+            const double za=max(podStart+2.0,wheel.z+wheel.d*.5-WHEEL_SLOT_DEPTH*.5);
+            const double zb=min(podEnd-2.0,wheel.z+wheel.d*.5+WHEEL_SLOT_DEPTH*.5);
+            if(xb-xa>0.0 && zb-za>0.0)wells.push_back({xa,za,xb-xa,zb-za});
           }
 
           // Partition a planar deck along hole edges; skip cells inside wells.
@@ -2899,6 +2952,130 @@ struct Mesh {
     return shell;
   }
 
+
+  // Wheel pocket geometry uses the same rigid frame for the cut, liner and wheel.
+  // Dedicated side-strip wheels stay on the fixed housing; deck wheels follow
+  // the hinged / inclined / elevated control surface like the other controls.
+  struct WheelFrame {
+    double y,z,co,si,deck,cz;
+    Vec3 local(Vec3 p)const{
+      double dy=p.y-y,dz=p.z-z;
+      return {p.x,deck+dy*co+dz*si,cz-dy*si+dz*co};
+    }
+    Vec3 world(Vec3 p)const{
+      double dy=p.y-deck,dz=p.z-cz;
+      return {p.x,y+dy*co-dz*si,z+dy*si+dz*co};
+    }
+  };
+  WheelFrame wheelFrame(const Layout& l,const Part& p,double deck)const{
+    const double cz=p.z+p.d*.5;
+    WheelFrame f{deck,cz,1.,0.,deck,cz};
+    if(wheelStrip(l.spec))return f;
+    auto incline=[&](double pivot,double a,double lift){
+      f.co=cos(a);f.si=sin(a);
+      f.y=deck+lift*f.co-(cz-pivot)*f.si;
+      f.z=pivot+lift*f.si+(cz-pivot)*f.co;
+    };
+    if(l.spec.synthPanel=="hinged"&&l.spec.keys)
+      incline(synthHingeZ(l),l.spec.panelAngle*PI/180.,1.8);
+    else if(l.spec.chassisStyle=="modern-workstation"&&l.spec.keys)
+      incline(styleFrontZ(l),styleSlope(l)*PI/180.,.45);
+    else if(l.spec.chassisStyle=="vintage-synth"&&l.spec.keys){
+      const double a=vintageAngleAt(l,cz);
+      f.co=cos(a);f.si=sin(a);f.y=deck+vintageLiftAt(l,cz)+.45;
+    }else if(l.spec.chassisStyle=="elevated-controller")f.y+=styleElevation(l);
+    return f;
+  }
+  void transformWheelMesh(size_t first,const WheelFrame& f){
+    for(size_t i=first;i<vertices.size();++i){
+      Vertex& v=vertices[i];v.p=f.world(v.p);
+      const double ny=v.n.y,nz=v.n.z;
+      v.n.y=ny*f.co-nz*f.si;v.n.z=ny*f.si+nz*f.co;
+    }
+  }
+  // Subtract an open-topped rectangular pocket from ALL housing layers.
+  // Preserve the original normals/materials and clip triangles at exact
+  // aperture edges rather than deleting whole intersecting triangles.
+  void cutWheelPocket(size_t first,const Layout& l,const Part& p,double deck){
+    const auto f=wheelFrame(l,p,deck);
+    const double cx=p.x+p.w*.5,cz=p.z+p.d*.5,sw=wheelSlotWidth(l.spec);
+    const double xa=cx-sw*.5,xb=cx+sw*.5,za=cz-WHEEL_SLOT_DEPTH*.5,zb=cz+WHEEL_SLOT_DEPTH*.5;
+    auto dist=[&](const Vertex& v,int k){
+      const Vec3 q=f.local(v.p);
+      switch(k){case 0:return q.x-xa;case 1:return xb-q.x;
+        case 2:return q.z-za;case 3:return zb-q.z;
+        default:return q.y-(deck-WHEEL_RECESS);}
+    };
+    vector<Vertex> original(vertices.begin()+first,vertices.end());
+    vertices.resize(first);faceCount-=int(original.size()/3);
+    auto emit=[&](const vector<Vertex>& poly){
+      for(size_t i=1;i+1<poly.size();++i){
+        const Vec3 a=poly[0].p,b=poly[i].p,c=poly[i+1].p;
+        const Vec3 u{b.x-a.x,b.y-a.y,b.z-a.z},v{c.x-a.x,c.y-a.y,c.z-a.z};
+        const Vec3 n{u.y*v.z-u.z*v.y,u.z*v.x-u.x*v.z,u.x*v.y-u.y*v.x};
+        if(n.x*n.x+n.y*n.y+n.z*n.z<1e-18)continue;
+        vertices.push_back(poly[0]);vertices.push_back(poly[i]);vertices.push_back(poly[i+1]);++faceCount;
+      }
+    };
+    for(size_t i=0;i+2<original.size();i+=3){
+      const Vertex& a=original[i];const Vertex& b=original[i+1];const Vertex& c=original[i+2];
+      bool outside=false;
+      for(int k=0;k<5;++k)if(dist(a,k)<=0.&&dist(b,k)<=0.&&dist(c,k)<=0.){outside=true;break;}
+      if(outside){vertices.push_back(a);vertices.push_back(b);vertices.push_back(c);++faceCount;continue;}
+      vector<Vertex> inside{a,b,c};
+      for(int k=0;k<5&&!inside.empty();++k){
+        vector<Vertex> keep,discard;
+        Vertex prev=inside.back();double da=dist(prev,k);
+        for(const Vertex& next:inside){
+          const double db=dist(next,k);
+          if((da>=0.)!=(db>=0.)){
+            const double t=da/(da-db);Vertex q=prev;
+            q.p={prev.p.x+(next.p.x-prev.p.x)*t,prev.p.y+(next.p.y-prev.p.y)*t,prev.p.z+(next.p.z-prev.p.z)*t};
+            keep.push_back(q);discard.push_back(q);
+          }
+          if(db>=0.)keep.push_back(next);else discard.push_back(next);
+          prev=next;da=db;
+        }
+        emit(discard);inside.swap(keep);
+      }
+    }
+  }
+  void renderWheelSection(const Layout& l,const Part& p,double deck){
+    const auto f=wheelFrame(l,p,deck);const size_t first=vertices.size();
+    const double cx=p.x+p.w*.5,cz=p.z+p.d*.5;
+    const double sw=wheelSlotWidth(l.spec),sd=WHEEL_SLOT_DEPTH;
+    // Slight inset avoids coplanar faces against the existing pod's cut walls.
+    const double xa=cx-sw*.5+.045,xb=cx+sw*.5-.045,za=cz-sd*.5+.045,zb=cz+sd*.5-.045;
+    const double floor=deck-WHEEL_RECESS+.05,top=deck;
+    const double oldM=currentMetal,oldR=currentRoughness,oldS=currentSurface;
+    currentMetal=.02;currentRoughness=.78;currentSurface=0.;
+    const Vec3 dark=shade(color("black"),.53);
+    quad({xa,floor,za},{xa,floor,zb},{xb,floor,zb},{xb,floor,za},dark);
+    quad({xa,floor,za},{xa,top,za},{xa,top,zb},{xa,floor,zb},dark);
+    quad({xb,floor,za},{xb,floor,zb},{xb,top,zb},{xb,top,za},dark);
+    quad({xa,floor,za},{xb,floor,za},{xb,top,za},{xa,top,za},dark);
+    quad({xa,floor,zb},{xa,top,zb},{xb,top,zb},{xb,floor,zb},dark);
+    currentMetal=.48;currentRoughness=.47;
+    const Vec3 rim=shade(color("steel"),.57);
+    // Four thin edge trims; no plate across the opening.
+    const double rx=cx-sw*.5,rz=cz-sd*.5,lip=.65;
+    roundedPrism(rx-lip,deck+.02,rz-lip,lip,.28,sd+2*lip,.2,.05,rim);
+    roundedPrism(rx+sw,deck+.02,rz-lip,lip,.28,sd+2*lip,.2,.05,rim);
+    roundedPrism(rx,deck+.02,rz-lip,sw,.28,lip,.2,.05,rim);
+    roundedPrism(rx,deck+.02,rz+sd,sw,.28,lip,.2,.05,rim);
+    const bool metal=l.spec.wheelStyle=="metallic";
+    const double thickness=wheelGripWidth(l.spec),centerY=deck-2.5;
+    currentMetal=metal?.88:.025;currentRoughness=metal?.27:.58;
+    verticalWheel(cx,centerY,cz,WHEEL_RADIUS,thickness,
+                  metal?shade(color("silver"),.98):shade(color("black"),1.45),metal);
+    const double mark=thickness*.30;
+    currentMetal=metal?.12:.02;currentRoughness=.5;
+    rod({cx-mark,centerY+WHEEL_RADIUS+.30,cz},{cx+mark,centerY+WHEEL_RADIUS+.30,cz},
+        .23,.23,metal?color("dark"):color("ivory"),8);
+    transformWheelMesh(first,f);
+    currentMetal=oldM;currentRoughness=oldR;currentSurface=oldS;
+  }
+
   void build(const Layout &l){
     angle=l.spec.tilt*PI/180.;
     modernRearV2Active=modernRearProfile(l);
@@ -2950,43 +3127,11 @@ struct Mesh {
         renderPhase3BStyles(l,p,deck);
         renderPhase3CManufacture(l,p,deck);
         renderRearBrand(l,shell,deck,partStart);
+        for(const Part& wheel:l.parts)if(wheel.type=="wheel")cutWheelPocket(partStart,l,wheel,deck);
       }else if(premiumControl(p,deck)){
         // Component was generated by the footprint-safe physical mesh builder.
       }else if(p.type=="wheel"){
-        // MIDREATION_FLUSH_WHEEL_POD_V3: wheel rises through a REAL well in
-        // the keyboard's flush upper shell. No dropped side shelf or floating
-        // disc; the wheel's lower half is hidden inside the enclosure.
-        const bool keyboard=l.spec.keys>0;
-        const double surface=deck;
-        const double r=min(w*.33,d*.40);
-        if(keyboard){
-          const double slotW=min(w-3.0,max(14.0,w*.68));
-          const double slotX=cx-slotW*.5;
-          // Dark well floor, approximately 16 mm below the metal deck.
-          roundedPrism(slotX+.35,surface-15.85,z+2.15,
-                       slotW-.7,.35,d-4.3,1.0,.09,
-                       shade(color("black"),.43));
-          // Low-profile metallic seam outlining the true aperture.
-          const Vec3 rim=shade(color("steel"),.51);
-          roundedPrism(slotX-.7,surface+.025,z+1.65,
-                       .7,.22,d-3.3,.3,.05,rim);
-          roundedPrism(slotX+slotW,surface+.025,z+1.65,
-                       .7,.22,d-3.3,.3,.05,rim);
-          roundedPrism(slotX-.2,surface+.025,z+1.65,
-                       slotW+.4,.22,.45,.15,.045,rim);
-          roundedPrism(slotX-.2,surface+.025,z+d-2.1,
-                       slotW+.4,.22,.45,.15,.045,rim);
-        }else{
-          // Standalone boards retain their original wheel mounting behavior.
-          roundedPrism(x-.65,surface-.17,z-.5,w+1.3,1.05,d+1.,3.5,.38,
-                       shade(color("steel"),.44));
-          roundedPrism(x+1.15,surface+.86,z+1.0,w-2.3,.19,d-2.0,2.65,.07,
-                       shade(color("black"),.49));
-        }
-        const double wheelCenter=keyboard?surface-2.5:surface+1.0;
-        verticalWheel(cx,wheelCenter,cz,r,8.8,shade(color("black"),1.35));
-        rod({cx-2.7,wheelCenter+r+.22,cz},
-            {cx+2.7,wheelCenter+r+.22,cz},.33,.33,shade(c,.94),8);
+        renderWheelSection(l,p,deck);
       }else if(p.type=="white_key")keyWhite(p,keyProfile);
       else if(p.type=="black_key")keyBlack(p,keyProfile);
       else roundedPrism(x,deck,z,w,p.h,d,1.5,.5,c);
@@ -3061,8 +3206,12 @@ void svg(const Layout &l,const string &path){
       f<<"<circle cx=\""<<cx<<"\" cy=\""<<cz<<"\" r=\""<<r<<"\" fill=\"#4b5667\" stroke=\"#8394a8\"/>\n";
       f<<"<circle cx=\""<<cx<<"\" cy=\""<<cz<<"\" r=\""<<r*.60<<"\" fill=\""<<c<<"\"/>\n";
     }else if(p.type=="wheel"){
-      f<<"<rect x=\""<<x<<"\" y=\""<<z<<"\" width=\""<<ww<<"\" height=\""<<dd<<"\" rx=\"3\" fill=\"#141b28\"/>\n";
-      f<<"<rect x=\""<<x+6<<"\" y=\""<<z+3<<"\" width=\""<<ww-12<<"\" height=\""<<dd-6<<"\" rx=\"3\" fill=\""<<c<<"\"/>\n";
+      const double sw=wheelSlotWidth(l.spec),grip=wheelGripWidth(l.spec);
+      const bool metal=l.spec.wheelStyle=="metallic";
+      f<<"<rect x=\""<<cx-sw*.5-.65<<"\" y=\""<<cz-WHEEL_SLOT_DEPTH*.5-.65<<"\" width=\""<<sw+1.3<<"\" height=\""<<WHEEL_SLOT_DEPTH+1.3<<"\" rx=\"1\" fill=\"#555b65\"/>\n";
+      f<<"<rect x=\""<<cx-sw*.5<<"\" y=\""<<cz-WHEEL_SLOT_DEPTH*.5<<"\" width=\""<<sw<<"\" height=\""<<WHEEL_SLOT_DEPTH<<"\" rx=\"1\" fill=\"#111319\"/>\n";
+      f<<"<rect x=\""<<cx-grip*.5<<"\" y=\""<<cz-WHEEL_RADIUS<<"\" width=\""<<grip<<"\" height=\""<<2*WHEEL_RADIUS<<"\" rx=\"1.5\" fill=\""<<(metal?"#c1c5d0":"#353940")<<"\"/>\n";
+      for(int j=-4;j<=4;++j)f<<"<line x1=\""<<cx-grip*.42<<"\" x2=\""<<cx+grip*.42<<"\" y1=\""<<cz+j*2.2<<"\" y2=\""<<cz+j*2.2<<"\" stroke=\""<<(metal?"#777d88":"#686e77")<<"\" stroke-width=\".45\"/>\n";
     }else if(p.type=="white_key"){
       const string mode=l.spec.keyAction;
       const bool waterfall=(mode=="synth"||mode=="synth-action"||mode=="unweighted"||mode=="waterfall");
@@ -3118,11 +3267,13 @@ void json(const Layout &l,const Mesh &mesh,const string &path){
      <<",\"actualUsableDepth\":"<<usable
      <<",\"mode\":\""<<(l.spec.controlDeckDepth>0.?"selected":"auto")<<"\"}";
   }
+  o<<",\"wheelPlacement\":\""<<jsonEscape(l.spec.wheelPlacement)<<"\",\"wheelStyle\":\""<<jsonEscape(l.spec.wheelStyle)<<"\"";
   o<<",\"triangles\":"<<mesh.faceCount<<",\"parts\":[";
   for(size_t i=0;i<l.parts.size();i++){
     if(i)o<<',';
     auto &p=l.parts[i];
     o<<"{\"type\":\""<<jsonEscape(p.type)<<"\",\"group\":\""<<jsonEscape(p.group)<<"\",\"x\":"<<p.x<<",\"z\":"<<p.z<<",\"w\":"<<p.w<<",\"d\":"<<p.d<<",\"h\":"<<p.h<<",\"color\":\""<<css(p.color)<<"\"";
+    if(p.type=="wheel")o<<",\"wheelRole\":\""<<(p.color=="cyan"?"pitch":"mod")<<"\",\"diameterMm\":"<<2*WHEEL_RADIUS<<",\"gripWidthMm\":"<<wheelGripWidth(l.spec);
     if(p.type=="knob")o<<",\"diameterMm\":"<<min(p.w,p.d);
     if(p.type=="fader")o<<",\"travelMm\":"<<faderGeometry(p.w,p.d).travel;
     if(p.type=="pad")o<<",\"borderColor\":\""<<css(padBorder(p.color))<<"\"";
